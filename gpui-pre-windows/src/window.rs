@@ -938,25 +938,27 @@ impl PlatformWindow for WindowsWindow {
         let hwnd = self.inner.hwnd;
         let build_number = self.inner.windows_build_number;
 
-        // using Dwm APIs for Mica and MicaAlt backdrops.
-        // others follow the set_window_composition_attribute approach
+        // Mica is DWM's system backdrop; the rest are accents. Each clears the other.
         match background_appearance {
             WindowBackgroundAppearance::Opaque => {
+                set_system_backdrop(hwnd, build_number, None);
                 set_window_composition_attribute(hwnd, build_number, None, 0);
             }
             WindowBackgroundAppearance::Transparent => {
+                set_system_backdrop(hwnd, build_number, None);
                 set_window_composition_attribute(hwnd, build_number, None, 2);
             }
             WindowBackgroundAppearance::Blurred => {
+                set_system_backdrop(hwnd, build_number, None);
                 set_window_composition_attribute(hwnd, build_number, Some((0, 0, 0, 0)), 4);
             }
             WindowBackgroundAppearance::MicaBackdrop => {
-                // DWMSBT_MAINWINDOW => MicaBase
-                dwm_set_window_composition_attribute(hwnd, build_number, 2);
+                set_window_composition_attribute(hwnd, build_number, None, 0);
+                set_system_backdrop(hwnd, build_number, Some(DWMSBT_MAINWINDOW));
             }
             WindowBackgroundAppearance::MicaAltBackdrop => {
-                // DWMSBT_TABBEDWINDOW => MicaAlt
-                dwm_set_window_composition_attribute(hwnd, build_number, 4);
+                set_window_composition_attribute(hwnd, build_number, None, 0);
+                set_system_backdrop(hwnd, build_number, Some(DWMSBT_TABBEDWINDOW));
             }
         }
     }
@@ -1630,25 +1632,45 @@ fn retrieve_window_placement(
     Ok(placement)
 }
 
-fn dwm_set_window_composition_attribute(hwnd: HWND, windows_build_number: u32, backdrop_type: u32) {
-    // DWMWA_SYSTEMBACKDROP_TYPE is available only on version 22621 or later
-    // using SetWindowCompositionAttributeType as a fallback
-    if windows_build_number < 22621 {
+/// Windows 11 22H2, the first build with `DWMWA_SYSTEMBACKDROP_TYPE`.
+const SYSTEM_BACKDROP_BUILD: u32 = 22621;
+
+/// Sets DWM's system backdrop behind the whole client area; `None` takes it away.
+fn set_system_backdrop(
+    hwnd: HWND,
+    windows_build_number: u32,
+    backdrop: Option<DWM_SYSTEMBACKDROP_TYPE>,
+) {
+    if windows_build_number < SYSTEM_BACKDROP_BUILD {
+        if let Some(backdrop) = backdrop {
+            log::warn!(
+                "{backdrop:?} needs Windows build {SYSTEM_BACKDROP_BUILD}; this is {windows_build_number}"
+            );
+        }
         return;
     }
-
+    // The backdrop shows only where the frame reaches into the client area.
+    let margin = if backdrop.is_some() { -1 } else { 0 };
+    let margins = MARGINS {
+        cxLeftWidth: margin,
+        cxRightWidth: margin,
+        cyTopHeight: margin,
+        cyBottomHeight: margin,
+    };
+    unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins) }
+        .context("extending the frame for the system backdrop")
+        .log_err();
+    let kind = backdrop.unwrap_or(DWMSBT_NONE);
     unsafe {
-        let result = DwmSetWindowAttribute(
+        DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
-            &backdrop_type as *const _ as *const _,
-            std::mem::size_of_val(&backdrop_type) as u32,
-        );
-
-        if !result.is_ok() {
-            return;
-        }
+            &kind as *const _ as *const _,
+            std::mem::size_of_val(&kind) as u32,
+        )
     }
+    .context("setting the system backdrop")
+    .log_err();
 }
 
 /// Pop-ups are created as overlapped windows, which Windows 11 outlines with its window border.
