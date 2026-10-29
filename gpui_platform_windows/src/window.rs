@@ -938,7 +938,7 @@ impl PlatformWindow for WindowsWindow {
         let hwnd = self.inner.hwnd;
         let build_number = self.inner.windows_build_number;
 
-        // Mica is DWM's system backdrop; the rest are accents. Each clears the other.
+        // Mica and the accents each clear the other.
         match background_appearance {
             WindowBackgroundAppearance::Opaque => {
                 set_system_backdrop(hwnd, build_number, None);
@@ -1635,7 +1635,7 @@ fn retrieve_window_placement(
 /// Windows 11 22H2, the first build with `DWMWA_SYSTEMBACKDROP_TYPE`.
 const SYSTEM_BACKDROP_BUILD: u32 = 22621;
 
-/// Sets DWM's system backdrop behind the whole client area; `None` takes it away.
+/// DWM's system backdrop across the client area; `None` removes it.
 fn set_system_backdrop(
     hwnd: HWND,
     windows_build_number: u32,
@@ -1649,7 +1649,7 @@ fn set_system_backdrop(
         }
         return;
     }
-    // The backdrop shows only where the frame reaches into the client area.
+    // The backdrop shows only where the frame reaches.
     let margin = if backdrop.is_some() { -1 } else { 0 };
     let margins = MARGINS {
         cxLeftWidth: margin,
