@@ -351,13 +351,12 @@ impl WindowsWindowInner {
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
         self.start_tracking_mouse(handle, TME_LEAVE);
-        self.restore_cursor_after_hide();
-
-        let x = lparam.signed_loword() as f32;
-        let y = lparam.signed_hiword() as f32;
         let scale_factor = self.state.scale_factor.get();
-        let new_position = logical_point(x, y, scale_factor);
-
+        let position = logical_point(
+            lparam.signed_loword() as f32,
+            lparam.signed_hiword() as f32,
+            scale_factor,
+        );
         let pressed_button = match MODIFIERKEYS_FLAGS(wparam.loword() as u32) {
             flags if flags.contains(MK_LBUTTON) => Some(MouseButton::Left),
             flags if flags.contains(MK_RBUTTON) => Some(MouseButton::Right),
@@ -370,22 +369,19 @@ impl WindowsWindowInner {
             }
             _ => None,
         };
-
-        // Suppress synthetic WM_MOUSEMOVE events that Windows fires when a window
-        // repaints under the cursor (e.g. command palette opening). These are not
-        // real mouse movements and should not move the editor cursor or clobber
-        // selections. A real move always has a different position OR a button held.
-        if pressed_button.is_none() && new_position == self.state.mouse_position.get() {
+        // Windows repeats a move on a repaint under the pointer.
+        if pressed_button.is_none() && position == self.state.mouse_position.get() {
+            log::trace!("window: a move to {position:?} that moved nothing passes by");
             return Some(1);
         }
-        self.state.mouse_position.set(new_position);
+        self.state.mouse_position.set(position);
+        self.restore_cursor_after_hide();
 
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
         };
-
         let input = PlatformInput::MouseMove(MouseMoveEvent {
-            position: new_position,
+            position,
             pressed_button,
             modifiers: current_modifiers(),
         });
