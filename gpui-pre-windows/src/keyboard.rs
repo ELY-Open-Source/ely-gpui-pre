@@ -20,7 +20,6 @@ pub(crate) struct WindowsKeyboardLayout {
 }
 
 pub(crate) struct WindowsKeyboardMapper {
-    key_to_vkey: HashMap<String, (u16, bool)>,
     vkey_to_key: HashMap<u16, String>,
     vkey_to_shifted: HashMap<u16, String>,
 }
@@ -45,7 +44,7 @@ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
         if !use_key_equivalents {
             return KeybindingKeystroke::from_keystroke(keystroke);
         }
-        let Some((vkey, shifted_key)) = self.get_vkey_from_key(&keystroke.key, use_key_equivalents)
+        let Some((vkey, shifted_key)) = get_vkey_from_key_with_us_layout(&keystroke.key)
         else {
             return KeybindingKeystroke::from_keystroke(keystroke);
         };
@@ -116,12 +115,10 @@ impl WindowsKeyboardLayout {
 
 impl WindowsKeyboardMapper {
     pub(crate) fn new() -> Self {
-        let mut key_to_vkey = HashMap::default();
         let mut vkey_to_key = HashMap::default();
         let mut vkey_to_shifted = HashMap::default();
         for vkey in CANDIDATE_VKEYS {
             if let Some(key) = get_key_from_vkey(*vkey) {
-                key_to_vkey.insert(key.clone(), (vkey.0, false));
                 vkey_to_key.insert(vkey.0, key);
             }
             let scan_code = unsafe { MapVirtualKeyW(vkey.0 as u32, MAPVK_VK_TO_VSC) };
@@ -129,24 +126,15 @@ impl WindowsKeyboardMapper {
                 continue;
             }
             if let Some(shifted_key) = get_shifted_key(*vkey, scan_code) {
-                key_to_vkey.insert(shifted_key.clone(), (vkey.0, true));
                 vkey_to_shifted.insert(vkey.0, shifted_key);
             }
         }
         Self {
-            key_to_vkey,
             vkey_to_key,
             vkey_to_shifted,
         }
     }
 
-    fn get_vkey_from_key(&self, key: &str, use_key_equivalents: bool) -> Option<(u16, bool)> {
-        if use_key_equivalents {
-            get_vkey_from_key_with_us_layout(key)
-        } else {
-            self.key_to_vkey.get(key).cloned()
-        }
-    }
 }
 
 pub(crate) fn get_keystroke_key(
