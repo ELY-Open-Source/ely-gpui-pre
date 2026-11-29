@@ -1,7 +1,7 @@
 use std::ffi::CStr;
 use std::path::PathBuf;
 
-use objc2::{Message, class, msg_send, rc::Retained};
+use objc2::{Message, class, msg_send, rc::Retained, runtime::ProtocolObject};
 #[expect(
     deprecated,
     reason = "Preserve the existing file-copy pasteboard format"
@@ -9,9 +9,9 @@ use objc2::{Message, class, msg_send, rc::Retained};
 use objc2_app_kit::NSFilenamesPboardType;
 use objc2_app_kit::{
     NSPasteboard, NSPasteboardNameFind, NSPasteboardTypePNG, NSPasteboardTypeString,
-    NSPasteboardTypeTIFF,
+    NSPasteboardTypeTIFF, NSPasteboardWriting,
 };
-use objc2_foundation::{NSArray, NSData, NSString};
+use objc2_foundation::{NSArray, NSData, NSString, NSURL};
 use smallvec::SmallVec;
 use strum::IntoEnumIterator as _;
 #[cfg(test)]
@@ -57,70 +57,49 @@ impl Pasteboard {
     }
 
     pub fn read(&self) -> Option<ClipboardItem> {
-        unsafe {
-            // Check for file paths first
-            #[expect(
-                deprecated,
-                reason = "Preserve the existing file-copy pasteboard format"
-            )]
-            let filenames = self.inner.propertyListForType(NSFilenamesPboardType);
-            if let Some(filenames) = filenames
-                .as_ref()
-                .and_then(|filenames| filenames.downcast_ref::<NSArray>())
-            {
-                let mut paths = SmallVec::new();
-                for file in filenames {
-                    if let Some(file) = file.downcast_ref::<NSString>() {
-                        let path = file.UTF8String();
-                        if path.is_null() {
-                            continue;
-                        }
-                        let path = CStr::from_ptr(path).to_string_lossy().into_owned();
-                        paths.push(PathBuf::from(path));
+        let mut entries = Vec::new();
+        #[expect(
+            deprecated,
+            reason = "Preserve the existing file-copy pasteboard format"
+        )]
+        let filenames = self
+            .inner
+            .propertyListForType(unsafe { NSFilenamesPboardType });
+        if let Some(filenames) = filenames
+            .as_ref()
+            .and_then(|filenames| filenames.downcast_ref::<NSArray>())
+        {
+            let mut paths = SmallVec::new();
+            for file in filenames {
+                if let Some(file) = file.downcast_ref::<NSString>() {
+                    let path = file.UTF8String();
+                    if path.is_null() {
+                        continue;
                     }
-                }
-                if !paths.is_empty() {
-                    let mut entries = vec![ClipboardEntry::ExternalPaths(ExternalPaths(paths))];
-
-                    // Also include the string representation so text editors can
-                    // paste the path as text.
-                    if let Some(string_item) = self.read_string_from_pasteboard() {
-                        entries.push(string_item);
-                    }
-
-                    return Some(ClipboardItem { entries });
+                    let path = unsafe { CStr::from_ptr(path) }
+                        .to_string_lossy()
+                        .into_owned();
+                    paths.push(PathBuf::from(path));
                 }
             }
-
-            // Next, check for a plain string.
-            if let Some(string_entry) = self.read_string_from_pasteboard() {
-                return Some(ClipboardItem {
-                    entries: vec![string_entry],
-                });
-            }
-
-            // Finally, try the various supported image types.
-            for format in ImageFormat::iter() {
-                if let Some(item) = self.read_image(format) {
-                    return Some(item);
-                }
+            if !paths.is_empty() {
+                entries.push(ClipboardEntry::ExternalPaths(ExternalPaths(paths)));
             }
         }
-
-        None
+        entries.extend(self.read_string_from_pasteboard());
+        // The first image format it holds, as gpui orders them.
+        entries.extend(ImageFormat::iter().find_map(|format| self.read_image(format)));
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
-    fn read_image(&self, format: ImageFormat) -> Option<ClipboardItem> {
+    fn read_image(&self, format: ImageFormat) -> Option<ClipboardEntry> {
         let ut_type = UTType::from(format);
 
         let types = self.inner.types()?;
         if types.containsObject(ut_type.inner()) {
             self.data_for_type(ut_type.inner()).map(|bytes| {
                 let id = hash(&bytes);
-
-                ClipboardItem {
-                    entries: vec![ClipboardEntry::Image(Image { format, bytes, id })],
-                }
+                ClipboardEntry::Image(Image { format, bytes, id })
             })
         } else {
             None
@@ -160,52 +139,48 @@ impl Pasteboard {
     }
 
     pub fn write(&self, item: ClipboardItem) {
-        match item.entries.as_slice() {
-            [] => {
-                // Writing an empty list of entries just clears the clipboard.
-                self.inner.clearContents();
-            }
-            [ClipboardEntry::String(string)] => {
-                self.write_plaintext(string);
-            }
-            [ClipboardEntry::Image(image)] => {
-                self.write_image(image);
-            }
-            [ClipboardEntry::ExternalPaths(_)] => {}
-            _ => {
-                // Agus NB: We're currently only writing string entries to the clipboard when we have more than one.
-                //
-                // This was the existing behavior before I refactored the outer clipboard code:
-                // https://github.com/zed-industries/zed/blob/65f7412a0265552b06ce122655369d6cc7381dd6/crates/gpui/src/platform/mac/platform.rs#L1060-L1110
-                //
-                // Note how `any_images` is always `false`. We should fix that, but that's orthogonal to the refactor.
-
-                let mut combined = ClipboardString {
-                    text: String::new(),
-                    metadata: None,
-                };
-
-                for entry in item.entries {
-                    match entry {
-                        ClipboardEntry::String(text) => {
-                            combined.text.push_str(&text.text());
-                            if combined.metadata.is_none() {
-                                combined.metadata = text.metadata;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                self.write_plaintext(&combined);
+        // Files first, each its own item; text and images join the first.
+        let mut text: Option<ClipboardString> = None;
+        self.inner.clearContents();
+        for entry in &item.entries {
+            if let ClipboardEntry::ExternalPaths(paths) = entry {
+                self.write_paths(paths);
             }
         }
+        for entry in item.entries {
+            match entry {
+                // Strings join as one, keeping the first metadata.
+                ClipboardEntry::String(string) => match &mut text {
+                    Some(joined) => {
+                        joined.text.push_str(&string.text);
+                        joined.metadata = joined.metadata.take().or(string.metadata);
+                    }
+                    None => text = Some(string),
+                },
+                ClipboardEntry::Image(image) => self.write_image(&image),
+                ClipboardEntry::ExternalPaths(_) => {}
+            }
+        }
+        if let Some(text) = text {
+            self.write_plaintext(&text);
+        }
+    }
+
+    fn write_paths(&self, paths: &ExternalPaths) {
+        let urls: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = paths
+            .paths()
+            .iter()
+            .map(|path| {
+                let path = NSString::from_str(&path.to_string_lossy());
+                ProtocolObject::from_retained(NSURL::fileURLWithPath(&path))
+            })
+            .collect();
+        self.inner
+            .writeObjects(&NSArray::from_retained_slice(&urls));
     }
 
     fn write_plaintext(&self, string: &ClipboardString) {
         unsafe {
-            self.inner.clearContents();
-
             let text_bytes = NSData::with_bytes(string.text.as_bytes());
             self.inner
                 .setData_forType(Some(&text_bytes), NSPasteboardTypeString);
@@ -224,8 +199,6 @@ impl Pasteboard {
     }
 
     fn write_image(&self, image: &Image) {
-        self.inner.clearContents();
-
         let bytes = NSData::with_bytes(&image.bytes);
 
         self.inner
@@ -344,6 +317,30 @@ mod tests {
             pasteboard.write(item.clone());
             assert_eq!(pasteboard.read(), Some(item));
         }
+    }
+
+    #[test]
+    fn text_an_image_and_files_write_and_read_together() {
+        let pasteboard = Pasteboard::unique();
+        let text = ClipboardEntry::String(ClipboardString::new("two files".to_string()));
+        let image = ClipboardEntry::Image(Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]));
+        let paths = ClipboardEntry::ExternalPaths(ExternalPaths(SmallVec::from_vec(vec![
+            PathBuf::from("/tmp/a b.txt"),
+            PathBuf::from("/tmp/c.txt"),
+        ])));
+        let entries = vec![text.clone(), image.clone(), paths.clone()];
+        pasteboard.write(ClipboardItem { entries });
+        let read = pasteboard.read().expect("an item").entries;
+        assert_eq!(read, [paths.clone(), text, image.clone()]);
+
+        pasteboard.write(ClipboardItem {
+            entries: vec![paths.clone()],
+        });
+        assert_eq!(pasteboard.read().expect("files").entries[0], paths);
+        pasteboard.write(ClipboardItem {
+            entries: vec![image.clone()],
+        });
+        assert_eq!(pasteboard.read().expect("an image").entries, [image]);
     }
 
     #[test]
