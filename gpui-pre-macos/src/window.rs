@@ -2761,7 +2761,7 @@ fn with_accesskit_state<R>(
     view: &AnyObject,
     f: impl FnOnce(&mut AccessKitState) -> R,
 ) -> Option<R> {
-    let window_state = unsafe { get_window_state(view) };
+    let window_state = unsafe { window_state_if_set(view) }?;
     let accesskit = window_state.try_lock()?.accesskit.clone()?;
     let mut accesskit = accesskit.try_borrow_mut().ok()?;
     Some(f(&mut accesskit))
