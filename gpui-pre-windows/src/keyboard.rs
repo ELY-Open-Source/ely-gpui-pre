@@ -41,13 +41,19 @@ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
         mut keystroke: Keystroke,
         use_key_equivalents: bool,
     ) -> KeybindingKeystroke {
+        // Without key equivalents a key binds as written, as on macOS; the numpad shares its names.
+        if !use_key_equivalents {
+            return KeybindingKeystroke::from_keystroke(keystroke);
+        }
         let Some((vkey, shifted_key)) = self.get_vkey_from_key(&keystroke.key, use_key_equivalents)
         else {
             return KeybindingKeystroke::from_keystroke(keystroke);
         };
-        // The numpad names its keys so: `+` with Shift held.
-        if shifted_key && keystroke.modifiers.shift && !use_key_equivalents {
-            return KeybindingKeystroke::from_keystroke(keystroke);
+        if shifted_key && keystroke.modifiers.shift {
+            log::warn!(
+                "Keystroke '{}' has both shift and a shifted key, this is likely a bug",
+                keystroke.key
+            );
         }
 
         let shift = shifted_key || keystroke.modifiers.shift;
@@ -368,22 +374,21 @@ mod tests {
     }
 
     #[test]
-    fn a_shifted_key_with_shift_stays_as_the_numpad_names_it() {
+    fn without_key_equivalents_a_key_binds_as_written() {
         let mapper = WindowsKeyboardMapper::new();
-        let keystroke = Keystroke {
-            modifiers: Modifiers::control_shift(),
-            key: "+".to_string(),
-            key_char: None,
-        };
-        let mapped = mapper.map_key_equivalent(keystroke.clone(), false);
-        assert_eq!(*mapped.inner(), keystroke);
-        let folded = Keystroke {
-            modifiers: Modifiers::control_shift(),
-            key: "=".to_string(),
-            key_char: None,
-        };
-        let mapped = mapper.map_key_equivalent(folded, false);
-        assert_eq!(mapped.inner().modifiers, Modifiers::control());
-        assert_eq!(mapped.inner().key, "+");
+        for (modifiers, key) in [
+            (Modifiers::control_shift(), "+"),
+            (Modifiers::control_shift(), "="),
+            (Modifiers::control_shift(), "-"),
+            (Modifiers::control(), "$"),
+        ] {
+            let keystroke = Keystroke {
+                modifiers,
+                key: key.to_string(),
+                key_char: None,
+            };
+            let mapped = mapper.map_key_equivalent(keystroke.clone(), false);
+            assert_eq!(*mapped.inner(), keystroke);
+        }
     }
 }
