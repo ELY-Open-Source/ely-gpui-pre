@@ -10,6 +10,6 @@ Mica and Mica Alt set DWM's system backdrop beside the acrylic accent gpui left 
 
 Windows sends a move when a window repaints under a still pointer, and gpui showed the pointer it had hidden for typing at every move, so the pointer blinked at each key (ELYTerminal issue #67). A move with no button at the last client point, in device pixels, now passes by before the pointer comes back, logged at trace; the point clears on leave and on a non-client move.
 
-A binding's key written with Shift and an already shifted character, `ctrl-shift-+`, stays as written when bound without key equivalents, as Windows names the numpad's keys: Shift held and the character, so the binding fires on the numpad chord, not on Ctrl++.
+A key bound without key equivalents binds as written, as on macOS. The mapper had folded Shift with a digit or symbol into the shifted character by the main keyboard's layout, so a binding meant for the numpad, whose keys share those names and keep Shift, moved to the main keyboard, by layout.
 
-Remove this fork once a gpui-pre release draws a fallback run with its served face, writes files to the clipboard, keeps the pointer hidden through a move that moved nothing, and switches between Mica and the accents cleanly without extending the frame, and binds Shift with a shifted character as the numpad types it.
+Remove this fork once a gpui-pre release draws a fallback run with its served face, writes files to the clipboard, keeps the pointer hidden through a move that moved nothing, and switches between Mica and the accents cleanly without extending the frame, and binds a key as written without key equivalents.
