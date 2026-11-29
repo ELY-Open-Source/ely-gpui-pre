@@ -45,11 +45,9 @@ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
         else {
             return KeybindingKeystroke::from_keystroke(keystroke);
         };
-        if shifted_key && keystroke.modifiers.shift {
-            log::warn!(
-                "Keystroke '{}' has both shift and a shifted key, this is likely a bug",
-                keystroke.key
-            );
+        // The numpad names its keys so: `+` with Shift held.
+        if shifted_key && keystroke.modifiers.shift && !use_key_equivalents {
+            return KeybindingKeystroke::from_keystroke(keystroke);
         }
 
         let shift = shifted_key || keystroke.modifiers.shift;
@@ -367,5 +365,25 @@ mod tests {
         assert_eq!(mapped.inner().key, "$");
         assert_eq!(mapped.key(), "4");
         assert_eq!(*mapped.modifiers(), Modifiers::control_shift());
+    }
+
+    #[test]
+    fn a_shifted_key_with_shift_stays_as_the_numpad_names_it() {
+        let mapper = WindowsKeyboardMapper::new();
+        let keystroke = Keystroke {
+            modifiers: Modifiers::control_shift(),
+            key: "+".to_string(),
+            key_char: None,
+        };
+        let mapped = mapper.map_key_equivalent(keystroke.clone(), false);
+        assert_eq!(*mapped.inner(), keystroke);
+        let folded = Keystroke {
+            modifiers: Modifiers::control_shift(),
+            key: "=".to_string(),
+            key_char: None,
+        };
+        let mapped = mapper.map_key_equivalent(folded, false);
+        assert_eq!(mapped.inner().modifiers, Modifiers::control());
+        assert_eq!(mapped.inner().key, "+");
     }
 }

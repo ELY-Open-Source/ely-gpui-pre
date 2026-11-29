@@ -1,6 +1,6 @@
 # gpui-pre-windows
 
-crates.io's `gpui-pre-windows` 0.3.14 with four changes for ELYTerminal, which takes it through `[patch.crates-io]`.
+crates.io's `gpui-pre-windows` 0.3.14 with five changes for ELYTerminal, which takes it through `[patch.crates-io]`.
 
 DirectWrite shapes a fallback run with a face of its own choosing. gpui rebuilt that face from its family, weight and style and looked it up again, and the lookup can return another face: for Maple Mono NF CN's italic, its Regular file with an oblique simulation. The Italic file's glyph ids then drew from the Regular file, so CJK text in italic showed other characters (ELYTerminal issue #30). A fallback run now draws with the face DirectWrite served, which the text system keeps.
 
@@ -10,4 +10,6 @@ Mica and Mica Alt set DWM's system backdrop beside the acrylic accent gpui left 
 
 Windows sends a move when a window repaints under a still pointer, and gpui showed the pointer it had hidden for typing at every move, so the pointer blinked at each key (ELYTerminal issue #67). A move with no button at the last client point, in device pixels, now passes by before the pointer comes back, logged at trace; the point clears on leave and on a non-client move.
 
-Remove this fork once a gpui-pre release draws a fallback run with its served face, writes files to the clipboard, keeps the pointer hidden through a move that moved nothing, and switches between Mica and the accents cleanly without extending the frame.
+A binding's key written with Shift and an already shifted character, `ctrl-shift-+`, stays as written when bound without key equivalents, as Windows names the numpad's keys: Shift held and the character, so the binding fires on the numpad chord, not on Ctrl++.
+
+Remove this fork once a gpui-pre release draws a fallback run with its served face, writes files to the clipboard, keeps the pointer hidden through a move that moved nothing, and switches between Mica and the accents cleanly without extending the frame, and binds Shift with a shifted character as the numpad types it.
