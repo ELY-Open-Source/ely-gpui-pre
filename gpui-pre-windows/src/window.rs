@@ -643,10 +643,7 @@ impl Drop for WindowsWindow {
                     return;
                 }
                 let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
-                }
+                unsafe { DestroyWindow(handle).log_err() };
             })
             .detach();
     }
