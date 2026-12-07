@@ -1238,7 +1238,7 @@ impl App {
             let app = Rc::downgrade(&app);
             move || {
                 if let Some(app) = app.upgrade() {
-                    app.borrow_mut().displays_changed();
+                    app.borrow_mut().update(|cx| cx.displays_changed());
                 }
             }
         }));
