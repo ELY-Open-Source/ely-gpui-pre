@@ -1,0 +1,129 @@
+name: Tests
+
+# A push runs only the workflows in the pushed commit, and a version branch holds only crates, so this runs by hand and nightly.
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to test; empty tests every version branch
+        required: false
+        default: ''
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  branches:
+    runs-on: ubuntu-24.04
+    outputs:
+      list: ${{ steps.list.outputs.list }}
+    steps:
+      - id: list
+        env:
+          BRANCH: ${{ inputs.branch }}
+          REPO: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          if [ -n "$BRANCH" ]; then
+            git ls-remote --exit-code --heads "$REPO" "refs/heads/$BRANCH" > /dev/null || { echo "tests: $REPO has no branch $BRANCH" >&2; exit 1; }
+            names=$BRANCH
+          else
+            names=$(git ls-remote --heads "$REPO" | sed -n 's#.*refs/heads/\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p')
+          fi
+          [ -n "$names" ] || { echo "tests: $REPO has no version branch" >&2; exit 1; }
+          list=$(printf '%s\n' $names | jq -R . | jq -cs .)
+          echo "tests: branches $list"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: branches
+    name: ${{ matrix.branch }} on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        branch: ${{ fromJSON(needs.branches.outputs.list) }}
+        os: [windows-latest, macos-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.branch }}
+      # The branch holds crate folders only; this workspace joins them and is not committed.
+      - name: Write the workspace and the toolchain
+        run: |
+          crates=$(for f in */Cargo.toml; do dirname "$f"; done)
+          [ -n "$crates" ] || { echo "tests: no crate folders on ${{ matrix.branch }}" >&2; exit 1; }
+          {
+            echo '[workspace]'
+            echo 'resolver = "3"'
+            printf 'members = ['; for c in $crates; do printf '"%s", ' "$c"; done; echo ']'
+            echo
+            echo '[patch.crates-io]'
+            for c in $crates; do echo "$c = { path = \"$c\" }"; done
+          } > Cargo.toml
+          printf '[toolchain]\nchannel = "1.100.1"\nprofile = "minimal"\n' > rust-toolchain.toml
+          cat Cargo.toml rust-toolchain.toml
+          rustup toolchain install --no-self-update
+      # install.sh is for Unix; this is ELYTerminal's CI step for Windows.
+      - name: Install huacnlee's cargo on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $asset = 'cargo-0.103.0-2-x86_64-pc-windows-msvc.zip'
+          $base = 'https://github.com/huacnlee/cargo/releases/download/v0.103.0-2'
+          $work = Join-Path $env:RUNNER_TEMP 'huacnlee-cargo'
+          New-Item -ItemType Directory -Force $work -ErrorAction Stop | Out-Null
+          try { Invoke-WebRequest -UseBasicParsing -Uri "$base/$asset" -OutFile (Join-Path $work $asset) -ErrorAction Stop }
+          catch { throw "tests: download of $asset failed: $_" }
+          try { Invoke-WebRequest -UseBasicParsing -Uri "$base/SHA256SUMS" -OutFile (Join-Path $work 'SHA256SUMS') -ErrorAction Stop }
+          catch { throw "tests: download of SHA256SUMS failed: $_" }
+          $lines = @(Get-Content (Join-Path $work 'SHA256SUMS') -ErrorAction Stop | Where-Object { ($_ -split '\s+\*?')[-1] -eq $asset })
+          if ($lines.Count -ne 1) { throw "tests: SHA256SUMS names $asset $($lines.Count) times" }
+          $expected = ($lines[0] -split '\s+')[0]
+          $actual = (Get-FileHash (Join-Path $work $asset) -Algorithm SHA256 -ErrorAction Stop).Hash
+          Write-Output "tests: $asset sha256 $actual"
+          if ($actual -ine $expected) { throw "tests: $asset sha256 $actual, SHA256SUMS says $expected" }
+          Expand-Archive -LiteralPath (Join-Path $work $asset) -DestinationPath (Join-Path $work 'unpacked') -ErrorAction Stop
+          $exe = @(Get-ChildItem (Join-Path $work 'unpacked') -Recurse -Filter cargo.exe)
+          if ($exe.Count -ne 1) { throw "tests: $asset holds $($exe.Count) cargo.exe" }
+          $proxy = (Get-Command cargo -ErrorAction Stop).Source
+          # The proxy is a hard link to rustup.exe; removing it first leaves rustup intact.
+          Remove-Item -LiteralPath $proxy -ErrorAction Stop
+          Copy-Item -LiteralPath $exe[0].FullName -Destination $proxy -ErrorAction Stop
+          Write-Output "tests: installed $proxy"
+      - name: Install huacnlee's cargo on macOS and Linux
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL https://huacnlee.github.io/cargo/install.sh | sh
+          # macOS's image puts Homebrew's rustup ahead of ~/.cargo/bin, where install.sh puts this cargo.
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check huacnlee's cargo and the rustc version
+        run: |
+          type -a cargo
+          version=$(cargo --version)
+          echo "$version"
+          case $version in *huacnlee*) ;; *) echo "tests: cargo is not huacnlee's: $version" >&2; exit 1 ;; esac
+          rustc --version
+          case $(rustc --version) in 'rustc 1.100.1 '*) ;; *) echo "tests: rustc is not 1.100.1" >&2; exit 1 ;; esac
+      - name: Install the Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev
+      # gpui-pre's unit tests need dev-dependencies and fonts its published crate leaves out.
+      - name: Unit tests of the platform crates
+        run: cargo test --workspace --exclude gpui-pre --lib --features test-support
+      - name: Integration tests of gpui-pre
+        run: |
+          args=$(for f in gpui-pre/tests/*.rs; do printf -- '--test %s ' "$(basename "$f" .rs)"; done)
+          cargo test -p gpui-pre $args
+      # Its README's example and _ownership_and_data_flow's call gpui_platform, a crate outside this repository; cargo splits test arguments at spaces, so a filter names a file, not a line.
+      - name: Doc tests
+        run: cargo test --workspace --doc -- --skip README.md --skip _ownership_and_data_flow
