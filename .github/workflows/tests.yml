@@ -158,29 +158,20 @@ jobs:
           ibm-plex-sans/IBMPlexSans-Regular.ttf 975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5
           lilex/Lilex-Regular.ttf 8a467ad5a1941dc7c9cebaee34e3ed9364a73b48393034e363e4b528bd711d04
           EOF
-      # test-support turns on gpui-pre's proptest, futures-concurrency and postage, which its unit tests use.
-      - name: Unit tests
-        run: cargo test --workspace --lib --features test-support
-      # The manifests declare their integration tests, so the targets come from cargo metadata, not from the files.
-      - name: Integration tests
-        run: |
-          targets=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | .name as $p | .targets[] | select(.kind == ["test"]) | "\($p) \(.name)"' | tr -d '\r')
-          printf 'tests: integration targets:\n%s\n' "$targets"
-          while read -r package target; do
-            [ -n "$package" ] || continue
-            cargo test -p "$package" --test "$target"
-          done <<< "$targets"
+      # One invocation runs every unit and integration target; test-support turns on gpui-pre's proptest, futures-concurrency and postage.
+      - name: Unit and integration tests
+        run: cargo test --workspace --features test-support --tests
       - name: Doc tests
         run: cargo test --workspace --doc
-      # Each ignored test is listed with the reason held for its whole name on this version; one with none fails the job.
+      # The list reads the run's own invocations, so it names the executables that ran; each reason is held for a test's whole name on this version, and one with none fails the job.
       - name: List what is not run
         run: |
           reason() {
             case $1 in
-              '0.3.15 gpui-pre lib: element::global_element_id_tests::frame_cost' | \
-              '0.3.15 gpui-pre lib: element::global_element_id_tests::hash_cost' | \
-              '0.3.16 gpui-pre lib: element::global_element_id_tests::frame_cost' | \
-              '0.3.16 gpui-pre lib: element::global_element_id_tests::hash_cost')
+              '0.3.15 unittests src/gpui.rs: element::global_element_id_tests::frame_cost' | \
+              '0.3.15 unittests src/gpui.rs: element::global_element_id_tests::hash_cost' | \
+              '0.3.16 unittests src/gpui.rs: element::global_element_id_tests::frame_cost' | \
+              '0.3.16 unittests src/gpui.rs: element::global_element_id_tests::hash_cost')
                 echo 'upstream marks it `#[ignore = "prints timings; run by hand"]`' ;;
               '0.3.15 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)' | \
               '0.3.16 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)')
@@ -203,20 +194,13 @@ jobs:
               *) return 1 ;;
             esac
           }
-          ignored() {
-            cargo test "$@" -- --list --ignored | sed -n 's/: test$//p' | tr '\134' /
-          }
           [ -n "$GPUI_VERSION" ] || { echo "tests: GPUI_VERSION is not set" >&2; exit 1; }
-          names=''
-          for c in $(for f in */Cargo.toml; do dirname "$f"; done); do
-            names+=$(ignored -p "$c" --lib --features test-support | sed "s#^#$c lib: #")$'\n'
-          done
-          targets=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | .name as $p | .targets[] | select(.kind == ["test"]) | "\($p) \(.name)"' | tr -d '\r')
-          while read -r package target; do
-            [ -n "$package" ] || continue
-            names+=$(ignored -p "$package" --test "$target" | sed "s#^#$package test $target: #")$'\n'
-          done <<< "$targets"
-          names+=$(ignored --workspace --doc | sed 's#^#doc: #')
+          # cargo names each executable on stderr just before it lists; both streams go through one pipe, in order.
+          targets=$(cargo test --workspace --features test-support --tests -- --list --ignored 2>&1 | tr '\134' /)
+          docs=$(cargo test --workspace --doc -- --list --ignored 2>&1 | tr '\134' /)
+          printf '%s\n' "$targets" | grep -E '^ *Running '
+          names=$(printf '%s\n' "$targets" | awk '/^ *Running / { t = ($2 == "unittests") ? $2 " " $3 : $2; next } /: test$/ { sub(/: test$/, ""); print t ": " $0 }')$'\n'
+          names+=$(printf '%s\n' "$docs" | sed -n 's/: test$//p' | sed 's#^#doc: #')
           list=''
           unknown=0
           while IFS= read -r name; do
