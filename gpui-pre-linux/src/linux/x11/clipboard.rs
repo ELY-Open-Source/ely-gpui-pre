@@ -20,7 +20,7 @@
 
 use std::{
     cell::RefCell,
-    collections::hash_map::Entry,
+    collections::{HashMap, hash_map::Entry},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
