@@ -1834,7 +1834,10 @@ impl Window {
                 .spawn(async move {
                     while activation_receiver.recv().await.is_ok() {
                         handle
-                            .update(&mut async_cx, |_, window, _| window.refresh())
+                            .update(&mut async_cx, |_, window, _| {
+                                window.platform_window.a11y_update_window_bounds();
+                                window.refresh()
+                            })
                             .with_context(|| {
                                 format!(
                                     "handling accessibility activation for window {:?}",
@@ -3181,6 +3184,8 @@ impl Window {
         self.last_window_bounds = self.platform_window.window_bounds();
         cx.sync_window_update_entry(self);
         self.mouse_position = self.platform_window.mouse_position();
+        // X11's AT-SPI places nodes by the window's screen position.
+        self.platform_window.a11y_update_window_bounds();
 
         self.refresh();
 
