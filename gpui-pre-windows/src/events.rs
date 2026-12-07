@@ -375,14 +375,14 @@ impl WindowsWindowInner {
             _ => None,
         };
         let at = Some((lparam.signed_loword(), lparam.signed_hiword()));
-        // Windows repeats a move on a repaint under the pointer.
-        // Re-entering at the pixel it left is a real move.
-        // A scale change moves the logical point under a still device pixel.
-        if !entering
-            && pressed_button.is_none()
-            && at == self.state.last_move.get()
-            && position == self.state.mouse_position.get()
-        {
+        if move_moved_nothing(
+            entering,
+            pressed_button.is_some(),
+            at,
+            self.state.last_move.get(),
+            position,
+            self.state.mouse_position.get(),
+        ) {
             log::trace!("window: a move to {position:?} that moved nothing passes by");
             return Some(1);
         }
@@ -1873,5 +1873,71 @@ fn notify_frame_changed(handle: HWND) {
                 | SWP_NOZORDER,
         )
         .log_err();
+    }
+}
+
+/// Whether a mouse move repeats the last one, so it passes by.
+fn move_moved_nothing(
+    entering: bool,
+    pressed: bool,
+    at: Option<(i16, i16)>,
+    last_at: Option<(i16, i16)>,
+    position: Point<Pixels>,
+    last_position: Point<Pixels>,
+) -> bool {
+    // Windows repeats a move on a repaint under the pointer.
+    // Re-entering at the pixel it left is a real move.
+    // A scale change moves the logical point under a still device pixel.
+    !entering && !pressed && at == last_at && position == last_position
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pixels, Point, logical_point, move_moved_nothing};
+
+    fn device(x: i16, y: i16, scale: f32) -> (Option<(i16, i16)>, Point<Pixels>) {
+        (Some((x, y)), logical_point(x as f32, y as f32, scale))
+    }
+
+    #[test]
+    fn a_repeated_still_move_at_one_scale_is_dropped() {
+        let (at, position) = device(150, 75, 1.5);
+        assert!(move_moved_nothing(false, false, at, at, position, position));
+    }
+
+    #[test]
+    fn the_same_pixel_after_a_scale_change_passes() {
+        let (last_at, last_position) = device(150, 75, 1.0);
+        let (at, position) = device(150, 75, 1.5);
+        assert_eq!(at, last_at);
+        assert_ne!(position, last_position);
+        assert!(!move_moved_nothing(
+            false,
+            false,
+            at,
+            last_at,
+            position,
+            last_position
+        ));
+    }
+
+    #[test]
+    fn re_entry_at_the_same_pixel_passes() {
+        let (at, position) = device(150, 75, 1.0);
+        assert!(!move_moved_nothing(true, false, at, at, position, position));
+    }
+
+    #[test]
+    fn a_pressed_button_passes() {
+        let (at, position) = device(150, 75, 1.0);
+        assert!(!move_moved_nothing(false, true, at, at, position, position));
+    }
+
+    #[test]
+    fn a_move_after_a_leave_passes() {
+        let (at, position) = device(150, 75, 1.0);
+        assert!(!move_moved_nothing(
+            false, false, at, None, position, position
+        ));
     }
 }
