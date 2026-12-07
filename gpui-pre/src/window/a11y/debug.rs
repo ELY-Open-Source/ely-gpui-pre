@@ -18,7 +18,8 @@ pub(crate) struct FrameDebugInfo {
 }
 
 struct CapturedFrame {
-    rendered_at: String,
+    /// Local time would ask Windows for its zone each frame.
+    rendered_at: jiff::Timestamp,
     frame_number: u64,
     window_title: Option<SharedString>,
     node_count: usize,
@@ -81,9 +82,7 @@ impl A11yDebug {
         self.last_active_descendant = active_descendant;
         self.frame_number += 1;
         self.last_frame = Some(CapturedFrame {
-            rendered_at: jiff::Zoned::now()
-                .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
-                .to_string(),
+            rendered_at: jiff::Timestamp::now(),
             frame_number: self.frame_number,
             window_title: window_title.cloned(),
             node_count: update.nodes.len(),
@@ -135,7 +134,11 @@ impl A11yDebug {
 
         let frame = self.last_frame.as_ref().map(|frame| {
             serde_json::json!({
-                "rendered_at": frame.rendered_at,
+                "rendered_at": frame
+                    .rendered_at
+                    .to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z")
+                    .to_string(),
                 "frame_number": frame.frame_number,
                 "window_title": frame.window_title.as_ref().map(|title| title.to_string()),
                 "node_count": frame.node_count,
