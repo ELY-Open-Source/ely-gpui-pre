@@ -377,7 +377,12 @@ impl WindowsWindowInner {
         let at = Some((lparam.signed_loword(), lparam.signed_hiword()));
         // Windows repeats a move on a repaint under the pointer.
         // Re-entering at the pixel it left is a real move.
-        if !entering && pressed_button.is_none() && at == self.state.last_move.get() {
+        // A scale change moves the logical point under a still device pixel.
+        if !entering
+            && pressed_button.is_none()
+            && at == self.state.last_move.get()
+            && position == self.state.mouse_position.get()
+        {
             log::trace!("window: a move to {position:?} that moved nothing passes by");
             return Some(1);
         }
