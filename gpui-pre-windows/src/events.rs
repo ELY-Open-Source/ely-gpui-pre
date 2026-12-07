@@ -354,6 +354,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_move_msg(&self, handle: HWND, lparam: LPARAM, wparam: WPARAM) -> Option<isize> {
+        let entering = !self.state.hovered.get();
         self.start_tracking_mouse(handle, TME_LEAVE);
         let scale_factor = self.state.scale_factor.get();
         let position = logical_point(
@@ -375,11 +376,13 @@ impl WindowsWindowInner {
         };
         let at = Some((lparam.signed_loword(), lparam.signed_hiword()));
         // Windows repeats a move on a repaint under the pointer.
-        if pressed_button.is_none() && at == self.state.last_move.get() {
+        // Re-entering at the pixel it left is a real move.
+        if !entering && pressed_button.is_none() && at == self.state.last_move.get() {
             log::trace!("window: a move to {position:?} that moved nothing passes by");
             return Some(1);
         }
         self.state.last_move.set(at);
+        self.state.mouse_position.set(position);
         self.restore_cursor_after_hide();
 
         let Some(mut func) = self.state.callbacks.input.take() else {
@@ -407,6 +410,15 @@ impl WindowsWindowInner {
                 .callbacks
                 .hovered_status_change
                 .set(Some(callback));
+        }
+        // As on macOS and Linux: elements hear the pointer leave.
+        if let Some(mut func) = self.state.callbacks.input.take() {
+            func(PlatformInput::MouseExited(MouseExitEvent {
+                position: self.state.mouse_position.get(),
+                pressed_button: None,
+                modifiers: current_modifiers(),
+            }));
+            self.state.callbacks.input.set(Some(func));
         }
 
         Some(0)
