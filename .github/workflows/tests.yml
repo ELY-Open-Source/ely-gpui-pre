@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Branch to test; empty tests every version branch
+        description: Version branch to test (N.N.N); empty tests every version branch
         required: false
         default: ''
   schedule:
@@ -18,34 +18,37 @@ jobs:
   branches:
     runs-on: ubuntu-24.04
     outputs:
-      list: ${{ steps.list.outputs.list }}
+      targets: ${{ steps.resolve.outputs.targets }}
     steps:
-      - id: list
+      # Each branch resolves to one commit here, and all three systems test that commit.
+      - id: resolve
         env:
           BRANCH: ${{ inputs.branch }}
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          if [ -n "$BRANCH" ]; then
-            git ls-remote --exit-code --heads "$REPO" "refs/heads/$BRANCH" > /dev/null || { echo "tests: $REPO has no branch $BRANCH" >&2; exit 1; }
-            names=$BRANCH
-          else
-            names=$(git ls-remote --heads "$REPO" | sed -n 's#.*refs/heads/\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$#\1#p')
+          if [ -n "$BRANCH" ] && ! [[ $BRANCH =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tests: '$BRANCH' is not a version branch name (N.N.N)" >&2
+            exit 1
           fi
-          [ -n "$names" ] || { echo "tests: $REPO has no version branch" >&2; exit 1; }
-          list=$(printf '%s\n' $names | jq -R . | jq -cs .)
-          echo "tests: branches $list"
-          echo "list=$list" >> "$GITHUB_OUTPUT"
+          heads=$(git ls-remote --heads "$REPO")
+          lines=$(printf '%s\n' "$heads" | awk -v want="$BRANCH" '{ n = $2; sub("^refs/heads/", "", n); if (n ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && (want == "" || n == want)) print $1, n }')
+          [ -n "$lines" ] || { echo "tests: $REPO has no version branch ${BRANCH:-of the form N.N.N}" >&2; exit 1; }
+          targets=$(printf '%s\n' "$lines" | jq -Rnc '[inputs | split(" ") | {sha: .[0], branch: .[1]}]')
+          echo "tests: $targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
   test:
     needs: branches
-    name: ${{ matrix.branch }} on ${{ matrix.os }}
+    name: ${{ matrix.target.branch }} at ${{ matrix.target.sha }} on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        branch: ${{ fromJSON(needs.branches.outputs.list) }}
+        target: ${{ fromJSON(needs.branches.outputs.targets) }}
         os: [windows-latest, macos-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     env:
+      BRANCH: ${{ matrix.target.branch }}
+      SHA: ${{ matrix.target.sha }}
       CARGO_PROFILE_DEV_DEBUG: 0
     defaults:
       run:
@@ -53,12 +56,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ matrix.branch }}
+          ref: ${{ matrix.target.sha }}
+      - name: Check the commit
+        run: |
+          head=$(git rev-parse HEAD)
+          echo "tests: $BRANCH at $head"
+          [ "$head" = "$SHA" ] || { echo "tests: checked out $head, not $SHA" >&2; exit 1; }
       # The branch holds crate folders only; this workspace joins them and is not committed.
       - name: Write the workspace and the toolchain
         run: |
           crates=$(for f in */Cargo.toml; do dirname "$f"; done)
-          [ -n "$crates" ] || { echo "tests: no crate folders on ${{ matrix.branch }}" >&2; exit 1; }
+          [ -n "$crates" ] || { echo "tests: no crate folders on $BRANCH" >&2; exit 1; }
           {
             echo '[workspace]'
             echo 'resolver = "3"'
@@ -70,6 +78,13 @@ jobs:
           printf '[toolchain]\nchannel = "1.100.1"\nprofile = "minimal"\n' > rust-toolchain.toml
           cat Cargo.toml rust-toolchain.toml
           rustup toolchain install --no-self-update
+      # gpui-pre's doc examples call gpui_platform, which crates.io's manifest leaves out of its dev-dependencies.
+      - name: Give gpui-pre's doc tests gpui_platform
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gpui-pre/Cargo.toml | head -n 1)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tests: gpui-pre/Cargo.toml's version reads '$version'" >&2; exit 1; }
+          printf '\n[dev-dependencies.gpui_platform]\nversion = "=%s"\npackage = "gpui-pre-platform"\nfeatures = ["font-kit", "wayland", "x11"]\n' "$version" >> gpui-pre/Cargo.toml
+          tail -n 5 gpui-pre/Cargo.toml
       # install.sh is for Unix; this is ELYTerminal's CI step for Windows.
       - name: Install huacnlee's cargo on Windows
         if: runner.os == 'Windows'
@@ -117,13 +132,33 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev
-      # gpui-pre's unit tests need dev-dependencies and fonts its published crate leaves out.
       - name: Unit tests of the platform crates
         run: cargo test --workspace --exclude gpui-pre --lib --features test-support
       - name: Integration tests of gpui-pre
         run: |
           args=$(for f in gpui-pre/tests/*.rs; do printf -- '--test %s ' "$(basename "$f" .rs)"; done)
           cargo test -p gpui-pre $args
-      # Its README's example and _ownership_and_data_flow's call gpui_platform, a crate outside this repository; cargo splits test arguments at spaces, so a filter names a file, not a line.
       - name: Doc tests
-        run: cargo test --workspace --doc -- --skip README.md --skip _ownership_and_data_flow
+        run: cargo test --workspace --doc
+      # Nothing goes unrun unnamed: the log and the job summary list each omission with its reason.
+      - name: List what is not run
+        run: |
+          if cargo test -p gpui-pre --lib --no-run > unit-build.log 2>&1; then
+            echo "tests: gpui-pre's unit tests build now; run them in this workflow" >&2
+            exit 1
+          fi
+          causes=$(grep -E '^error' unit-build.log | grep -vE '^error: (aborting|could not compile)' | sort -u)
+          ignored=$(cargo test --workspace --doc -- --list --ignored 2>/dev/null | sed -n 's/: test$//p')
+          {
+            echo "### Not run: $BRANCH at $SHA on $RUNNER_OS"
+            echo
+            echo "**gpui-pre's unit tests (\`cargo test -p gpui-pre --lib\`)**: the target does not build from crates.io's crate, which leaves out its dev-dependencies and the fonts it reads from outside the crate. The build's errors:"
+            echo
+            echo '```'
+            printf '%s\n' "$causes"
+            echo '```'
+            echo
+            echo "**Doc examples marked \`ignore\` in upstream's source** (rustdoc never compiles them):"
+            echo
+            printf '%s\n' "$ignored" | sed 's/^/- /'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
