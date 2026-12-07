@@ -89,6 +89,7 @@ jobs:
           esac
           echo "tests: gpui-pre $version takes zed $zed"
           echo "ZED=$zed" >> "$GITHUB_ENV"
+          echo "GPUI_VERSION=$version" >> "$GITHUB_ENV"
           printf '\n[dev-dependencies.gpui_platform]\nversion = "=%s"\npackage = "gpui-pre-platform"\nfeatures = ["font-kit", "wayland", "x11"]\n' "$version" >> gpui-pre/Cargo.toml
           # 0.3.15's unit tests use #[perf] from zed's util_macros, which is not on crates.io.
           if grep -rq 'util_macros' gpui-pre/src; then
@@ -160,42 +161,77 @@ jobs:
       # test-support turns on gpui-pre's proptest, futures-concurrency and postage, which its unit tests use.
       - name: Unit tests
         run: cargo test --workspace --lib --features test-support
-      - name: Integration tests of gpui-pre
+      # The manifests declare their integration tests, so the targets come from cargo metadata, not from the files.
+      - name: Integration tests
         run: |
-          args=$(for f in gpui-pre/tests/*.rs; do printf -- '--test %s ' "$(basename "$f" .rs)"; done)
-          cargo test -p gpui-pre $args
+          targets=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | .name as $p | .targets[] | select(.kind == ["test"]) | "\($p) \(.name)"' | tr -d '\r')
+          printf 'tests: integration targets:\n%s\n' "$targets"
+          while read -r package target; do
+            [ -n "$package" ] || continue
+            cargo test -p "$package" --test "$target"
+          done <<< "$targets"
       - name: Doc tests
         run: cargo test --workspace --doc
-      # Each test the source marks ignore is listed with its reason; one this workflow has no reason for fails the job.
+      # Each ignored test is listed with the reason held for its whole name on this version; one with none fails the job.
       - name: List what is not run
         run: |
           reason() {
             case $1 in
-              element::global_element_id_tests::frame_cost | element::global_element_id_tests::hash_cost)
-                echo 'unit test upstream marks `#[ignore = "prints timings; run by hand"]`' ;;
-              'gpui-pre/src/_accessibility.rs - _accessibility')
-                echo 'illustrative snippet with placeholders (`position`, `my_cool_slider()`, `MyCustomTextField`, `// ...`) that cannot compile as written' ;;
-              'gpui-pre/src/key_dispatch.rs - key_dispatch')
-                echo 'illustrative snippet with placeholders (`{ ... }` bodies, an `Editor` and `cx` defined nowhere) that cannot compile as written' ;;
-              'gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse')
-                echo 'illustrative snippet with placeholders (`EveryMouseEventTypeHere`, `hitbox`) that cannot compile as written' ;;
-              'gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll')
-                echo 'illustrative snippet with placeholders (`EveryMouseEventTypeExceptScroll`, `hitbox`) that cannot compile as written' ;;
+              '0.3.15 gpui-pre lib: element::global_element_id_tests::frame_cost' | \
+              '0.3.15 gpui-pre lib: element::global_element_id_tests::hash_cost' | \
+              '0.3.16 gpui-pre lib: element::global_element_id_tests::frame_cost' | \
+              '0.3.16 gpui-pre lib: element::global_element_id_tests::hash_cost')
+                echo 'upstream marks it `#[ignore = "prints timings; run by hand"]`' ;;
+              '0.3.15 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)' | \
+              '0.3.16 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)')
+                echo 'illustrative snippet whose `position`, `cx` and `my_cool_slider()` are placeholders defined nowhere; it cannot compile as written' ;;
+              '0.3.15 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 231)' | \
+              '0.3.16 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 231)')
+                echo 'illustrative snippet implementing `Element` for a placeholder `MyCustomTextField`, with `// ...` for the rest; it cannot compile as written' ;;
+              '0.3.15 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 8)' | \
+              '0.3.16 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 8)')
+                echo 'illustrative snippet with `{ ... }` method bodies on a placeholder `Editor`; it cannot compile as written' ;;
+              '0.3.15 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 32)' | \
+              '0.3.16 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 32)')
+                echo 'illustrative snippet whose `cx` and `Editor` are placeholders defined nowhere; it cannot compile as written' ;;
+              '0.3.15 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse (line 920)' | \
+              '0.3.16 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse (line 922)')
+                echo 'illustrative snippet whose event type `EveryMouseEventTypeHere`, `window` and `hitbox` are placeholders; it cannot compile as written' ;;
+              '0.3.15 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll (line 944)' | \
+              '0.3.16 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll (line 946)')
+                echo 'illustrative snippet whose event type `EveryMouseEventTypeExceptScroll`, `window` and `hitbox` are placeholders; it cannot compile as written' ;;
               *) return 1 ;;
             esac
           }
-          unit=$(cargo test --workspace --lib --features test-support -- --list --ignored | sed -n 's/: test$//p')
-          doc=$(cargo test --workspace --doc -- --list --ignored | sed -n 's/: test$//p')
-          lines=$(
-            while IFS= read -r name; do
-              [ -n "$name" ] || continue
-              key=$(printf '%s' "$name" | tr '\134' / | sed 's/ (line [0-9]*)$//')
-              why=$(reason "$key") || { echo "tests: '$name' is marked ignore and this workflow names no reason for it" >&2; exit 1; }
-              echo "- \`$name\`: $why"
-            done <<< "$unit"$'\n'"$doc"
-          )
+          ignored() {
+            cargo test "$@" -- --list --ignored | sed -n 's/: test$//p' | tr '\134' /
+          }
+          [ -n "$GPUI_VERSION" ] || { echo "tests: GPUI_VERSION is not set" >&2; exit 1; }
+          names=''
+          for c in $(for f in */Cargo.toml; do dirname "$f"; done); do
+            names+=$(ignored -p "$c" --lib --features test-support | sed "s#^#$c lib: #")$'\n'
+          done
+          targets=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | .name as $p | .targets[] | select(.kind == ["test"]) | "\($p) \(.name)"' | tr -d '\r')
+          while read -r package target; do
+            [ -n "$package" ] || continue
+            names+=$(ignored -p "$package" --test "$target" | sed "s#^#$package test $target: #")$'\n'
+          done <<< "$targets"
+          names+=$(ignored --workspace --doc | sed 's#^#doc: #')
+          list=''
+          unknown=0
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            if why=$(reason "$GPUI_VERSION $name"); then
+              list+="- \`$name\`: $why"$'\n'
+            else
+              echo "tests: '$name' is marked ignore on $GPUI_VERSION and this workflow holds no reason for it" >&2
+              list+="- \`$name\`: no reason held; this fails the job"$'\n'
+              unknown=$((unknown + 1))
+            fi
+          done <<< "$names"
           {
-            echo "### Not run: $BRANCH at $SHA on $RUNNER_OS"
+            echo "### Not run: $BRANCH at $SHA on $RUNNER_OS (gpui-pre $GPUI_VERSION)"
             echo
-            printf '%s\n' "$lines"
+            printf '%s' "$list"
           } | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$unknown" -eq 0 ] || { echo "tests: $unknown ignored test(s) without a reason" >&2; exit 1; }
