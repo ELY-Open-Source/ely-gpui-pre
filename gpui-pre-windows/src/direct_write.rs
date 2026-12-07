@@ -613,6 +613,13 @@ impl DirectWriteState {
                 if let Some(tab_interval) = tab_interval {
                     format.SetIncrementalTabStop(tab_interval.as_f32())?;
                 }
+                // No line gap, as on macOS and Linux.
+                let spacing: IDWriteTextFormat3 = format.cast()?;
+                spacing.SetLineSpacing(&DWRITE_LINE_SPACING {
+                    method: DWRITE_LINE_SPACING_METHOD_DEFAULT,
+                    fontLineGapUsage: DWRITE_FONT_LINE_GAP_USAGE_DISABLED,
+                    ..Default::default()
+                })?;
 
                 let layout = components.factory.CreateTextLayout(
                     text_wide,
