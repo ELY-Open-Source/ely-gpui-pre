@@ -109,7 +109,7 @@ impl WindowsWindowInner {
             WM_NCHITTEST => self.handle_hit_test_msg(handle, lparam),
             WM_PAINT => self.handle_paint_msg(handle),
             WM_CLOSE => self.handle_close_msg(),
-            WM_DESTROY => self.handle_destroy_msg(),
+            WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
@@ -332,10 +332,13 @@ impl WindowsWindowInner {
         Some(0)
     }
 
-    fn handle_destroy_msg(&self) -> Option<isize> {
+    fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
         self.destroyed.set(true);
         // Windows also destroys owned windows when their owner is destroyed.
         self.unregister();
+        unsafe { windows::Win32::System::Ole::RevokeDragDrop(handle).log_err() };
+        // Its deferred report would find no window.
+        self.state.callbacks.active_status_change.take();
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog
         if let Some(parent_hwnd) = self.parent_hwnd {

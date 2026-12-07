@@ -623,6 +623,9 @@ impl rwh::HasDisplayHandle for WindowsWindow {
 
 impl Drop for WindowsWindow {
     fn drop(&mut self) {
+        // Owned dialogs and the visibility report go first, destroyed or not.
+        self.inner.dialog_owner.close();
+        self.inner.state.callbacks.visibility_change.take();
         if self.inner.destroyed.get() {
             return;
         }
@@ -630,8 +633,6 @@ impl Drop for WindowsWindow {
         // Hiding the HWND can report deactivation and visibility changes after
         // the GPUI window is gone.
         self.inner.state.callbacks.active_status_change.take();
-        self.inner.state.callbacks.visibility_change.take();
-        self.inner.dialog_owner.close();
         unsafe { ShowWindowAsync(self.inner.hwnd, SW_HIDE).ok().log_err() };
         // clone this `Rc` to prevent early release of the pointer
         let this = self.inner.clone();
@@ -643,10 +644,7 @@ impl Drop for WindowsWindow {
                     return;
                 }
                 let handle = this.hwnd;
-                unsafe {
-                    RevokeDragDrop(handle).log_err();
-                    DestroyWindow(handle).log_err();
-                }
+                unsafe { DestroyWindow(handle).log_err() };
             })
             .detach();
     }
