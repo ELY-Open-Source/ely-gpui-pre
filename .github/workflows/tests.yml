@@ -78,13 +78,23 @@ jobs:
           printf '[toolchain]\nchannel = "1.100.1"\nprofile = "minimal"\n' > rust-toolchain.toml
           cat Cargo.toml rust-toolchain.toml
           rustup toolchain install --no-self-update
-      # gpui-pre's doc examples call gpui_platform, which crates.io's manifest leaves out of its dev-dependencies.
-      - name: Give gpui-pre's doc tests gpui_platform
+      # crates.io's gpui-pre leaves out what its tests take from zed's repository; each version takes it from zed main's last commit before that version was published.
+      - name: Give gpui-pre's tests what crates.io's crate leaves out
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gpui-pre/Cargo.toml | head -n 1)
-          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tests: gpui-pre/Cargo.toml's version reads '$version'" >&2; exit 1; }
+          case $version in
+            0.3.15) zed=a36d4850f3c087bfef8a3552e2e15d72d97efdf4 ;;
+            0.3.16) zed=344bcda06a42124147911e689684d48a8853ef6b ;;
+            *) echo "tests: gpui-pre/Cargo.toml's version reads '$version', which has no zed commit here" >&2; exit 1 ;;
+          esac
+          echo "tests: gpui-pre $version takes zed $zed"
+          echo "ZED=$zed" >> "$GITHUB_ENV"
           printf '\n[dev-dependencies.gpui_platform]\nversion = "=%s"\npackage = "gpui-pre-platform"\nfeatures = ["font-kit", "wayland", "x11"]\n' "$version" >> gpui-pre/Cargo.toml
-          tail -n 5 gpui-pre/Cargo.toml
+          # 0.3.15's unit tests use #[perf] from zed's util_macros, which is not on crates.io.
+          if grep -rq 'util_macros' gpui-pre/src; then
+            printf '\n[dev-dependencies.util_macros]\ngit = "https://github.com/zed-industries/zed"\nrev = "%s"\n' "$zed" >> gpui-pre/Cargo.toml
+          fi
+          sed -n '/^\[dev-dependencies/,$p' gpui-pre/Cargo.toml
       # install.sh is for Unix; this is ELYTerminal's CI step for Windows.
       - name: Install huacnlee's cargo on Windows
         if: runner.os == 'Windows'
@@ -132,33 +142,60 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev
-      - name: Unit tests of the platform crates
-        run: cargo test --workspace --exclude gpui-pre --lib --features test-support
+      # svg_renderer.rs reads two fonts from zed's assets, three folders above gpui-pre/src, which crates.io's crate leaves out.
+      - name: Give gpui-pre's unit tests the fonts it reads
+        run: |
+          fonts="$(cd .. && pwd)/assets/fonts"
+          while read -r path sum; do
+            mkdir -p "$fonts/$(dirname "$path")"
+            curl -fsSL -o "$fonts/$path" "https://raw.githubusercontent.com/zed-industries/zed/$ZED/assets/fonts/$path"
+            case $RUNNER_OS in macOS) got=$(shasum -a 256 "$fonts/$path") ;; *) got=$(sha256sum "$fonts/$path") ;; esac
+            got=${got%% *}
+            echo "tests: $fonts/$path sha256 $got"
+            [ "$got" = "$sum" ] || { echo "tests: $path sha256 $got, expected $sum" >&2; exit 1; }
+          done <<'EOF'
+          ibm-plex-sans/IBMPlexSans-Regular.ttf 975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5
+          lilex/Lilex-Regular.ttf 8a467ad5a1941dc7c9cebaee34e3ed9364a73b48393034e363e4b528bd711d04
+          EOF
+      # test-support turns on gpui-pre's proptest, futures-concurrency and postage, which its unit tests use.
+      - name: Unit tests
+        run: cargo test --workspace --lib --features test-support
       - name: Integration tests of gpui-pre
         run: |
           args=$(for f in gpui-pre/tests/*.rs; do printf -- '--test %s ' "$(basename "$f" .rs)"; done)
           cargo test -p gpui-pre $args
       - name: Doc tests
         run: cargo test --workspace --doc
-      # Nothing goes unrun unnamed: the log and the job summary list each omission with its reason.
+      # Each test the source marks ignore is listed with its reason; one this workflow has no reason for fails the job.
       - name: List what is not run
         run: |
-          if cargo test -p gpui-pre --lib --no-run > unit-build.log 2>&1; then
-            echo "tests: gpui-pre's unit tests build now; run them in this workflow" >&2
-            exit 1
-          fi
-          causes=$(grep -E '^error' unit-build.log | grep -vE '^error: (aborting|could not compile)' | sort -u)
-          ignored=$(cargo test --workspace --doc -- --list --ignored 2>/dev/null | sed -n 's/: test$//p')
+          reason() {
+            case $1 in
+              element::global_element_id_tests::frame_cost | element::global_element_id_tests::hash_cost)
+                echo 'unit test upstream marks `#[ignore = "prints timings; run by hand"]`' ;;
+              'gpui-pre/src/_accessibility.rs - _accessibility')
+                echo 'illustrative snippet with placeholders (`position`, `my_cool_slider()`, `MyCustomTextField`, `// ...`) that cannot compile as written' ;;
+              'gpui-pre/src/key_dispatch.rs - key_dispatch')
+                echo 'illustrative snippet with placeholders (`{ ... }` bodies, an `Editor` and `cx` defined nowhere) that cannot compile as written' ;;
+              'gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse')
+                echo 'illustrative snippet with placeholders (`EveryMouseEventTypeHere`, `hitbox`) that cannot compile as written' ;;
+              'gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll')
+                echo 'illustrative snippet with placeholders (`EveryMouseEventTypeExceptScroll`, `hitbox`) that cannot compile as written' ;;
+              *) return 1 ;;
+            esac
+          }
+          unit=$(cargo test --workspace --lib --features test-support -- --list --ignored | sed -n 's/: test$//p')
+          doc=$(cargo test --workspace --doc -- --list --ignored | sed -n 's/: test$//p')
+          lines=$(
+            while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              key=$(printf '%s' "$name" | tr '\134' / | sed 's/ (line [0-9]*)$//')
+              why=$(reason "$key") || { echo "tests: '$name' is marked ignore and this workflow names no reason for it" >&2; exit 1; }
+              echo "- \`$name\`: $why"
+            done <<< "$unit"$'\n'"$doc"
+          )
           {
             echo "### Not run: $BRANCH at $SHA on $RUNNER_OS"
             echo
-            echo "**gpui-pre's unit tests (\`cargo test -p gpui-pre --lib\`)**: the target does not build from crates.io's crate, which leaves out its dev-dependencies and the fonts it reads from outside the crate. The build's errors:"
-            echo
-            echo '```'
-            printf '%s\n' "$causes"
-            echo '```'
-            echo
-            echo "**Doc examples marked \`ignore\` in upstream's source** (rustdoc never compiles them):"
-            echo
-            printf '%s\n' "$ignored" | sed 's/^/- /'
+            printf '%s\n' "$lines"
           } | tee -a "$GITHUB_STEP_SUMMARY"
