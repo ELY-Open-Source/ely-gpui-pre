@@ -4,7 +4,7 @@ crates.io's `gpui-pre`, `gpui-pre-windows`, `gpui-pre-macos` and `gpui-pre-linux
 
 ## Branches
 
-One branch per upstream version, named after it: `0.3.15` holds 0.3.15. On each branch the first commit is that version's crates as crates.io publishes them, unchanged; each later commit is one change and names the project and commit it came from. 0.3.16 needs Rust 1.100. `main` holds only this file.
+One branch per upstream version, named after it: `0.3.15` holds 0.3.15. On each branch the first commit is that version's crates as crates.io publishes them, unchanged (on `0.3.16`, the unchanged copy of `gpui-pre-d3d11` is the second commit); each later commit is one change and names the project and commit it came from. 0.3.16 needs Rust 1.100. `main` holds only this file.
 
 ## Use
 
