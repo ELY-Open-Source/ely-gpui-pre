@@ -408,6 +408,7 @@ impl Application {
 type Handler = Box<dyn FnMut(&mut App) -> bool + 'static>;
 type AppLifecycleHandler = Box<dyn FnMut(AppLifecyclePhase, &mut App) -> bool + 'static>;
 type DisplayHandler = Box<dyn FnMut(DisplayEvent, &mut App) -> bool + 'static>;
+type AppMenuHandler = Box<dyn FnMut(bool, &mut App) -> bool + 'static>;
 
 /// The properties of a display that GPUI reports changes to.
 #[derive(Clone, Copy, PartialEq)]
@@ -994,6 +995,7 @@ pub struct App {
     pub(crate) keystroke_observers: SingleSubscriberSet<KeystrokeObserver>,
     pub(crate) keystroke_interceptors: SingleSubscriberSet<KeystrokeObserver>,
     pub(crate) keyboard_layout_observers: SingleSubscriberSet<Handler>,
+    pub(crate) app_menu_observers: SingleSubscriberSet<AppMenuHandler>,
     pub(crate) text_scale_factor_observers: SingleSubscriberSet<Handler>,
     missing_glyph_callback: Rc<MissingGlyphCallbackSlot>,
     pub(crate) thermal_state_observers: SingleSubscriberSet<Handler>,
@@ -1151,6 +1153,7 @@ impl App {
                 keystroke_observers: SingleSubscriberSet::new(),
                 keystroke_interceptors: SingleSubscriberSet::new(),
                 keyboard_layout_observers: SingleSubscriberSet::new(),
+                app_menu_observers: SingleSubscriberSet::new(),
                 text_scale_factor_observers: SingleSubscriberSet::new(),
                 missing_glyph_callback: Rc::default(),
                 thermal_state_observers: SingleSubscriberSet::new(),
@@ -1428,6 +1431,17 @@ impl App {
     /// Get the current keyboard mapper.
     pub fn keyboard_mapper(&self) -> &Rc<dyn PlatformKeyboardMapper> {
         &self.keyboard_mapper
+    }
+
+    /// Native app menu opened (`true`) or all closed (`false`).
+    pub fn on_app_menu<F>(&self, mut callback: F) -> Subscription
+    where
+        F: 'static + FnMut(bool, &mut App),
+    {
+        self.app_menu_observers.insert(Box::new(move |open, cx| {
+            callback(open, cx);
+            true
+        }))
     }
 
     /// Invokes a handler when the current keyboard layout changes
