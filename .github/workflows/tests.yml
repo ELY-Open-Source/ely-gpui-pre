@@ -163,15 +163,15 @@ jobs:
         run: cargo test --workspace --features test-support --tests
       - name: Doc tests
         run: cargo test --workspace --doc
-      # The list reads the run's own invocations, so it names the executables that ran; each reason is held for a test's whole name on this version, and one with none fails the job.
+      # The list runs the executables cargo built for the run, with the same selection and features, and names each by its package; each reason is held for a test's whole name on this version, and one with none fails the job.
       - name: List what is not run
         run: |
           reason() {
             case $1 in
-              '0.3.15 unittests src/gpui.rs: element::global_element_id_tests::frame_cost' | \
-              '0.3.15 unittests src/gpui.rs: element::global_element_id_tests::hash_cost' | \
-              '0.3.16 unittests src/gpui.rs: element::global_element_id_tests::frame_cost' | \
-              '0.3.16 unittests src/gpui.rs: element::global_element_id_tests::hash_cost')
+              '0.3.15 gpui-pre lib gpui: element::global_element_id_tests::frame_cost' | \
+              '0.3.15 gpui-pre lib gpui: element::global_element_id_tests::hash_cost' | \
+              '0.3.16 gpui-pre lib gpui: element::global_element_id_tests::frame_cost' | \
+              '0.3.16 gpui-pre lib gpui: element::global_element_id_tests::hash_cost')
                 echo 'upstream marks it `#[ignore = "prints timings; run by hand"]`' ;;
               '0.3.15 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)' | \
               '0.3.16 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)')
@@ -195,12 +195,40 @@ jobs:
             esac
           }
           [ -n "$GPUI_VERSION" ] || { echo "tests: GPUI_VERSION is not set" >&2; exit 1; }
-          # cargo names each executable on stderr just before it lists; both streams go through one pipe, in order.
-          targets=$(cargo test --workspace --features test-support --tests -- --list --ignored 2>&1 | tr '\134' /)
-          docs=$(cargo test --workspace --doc -- --list --ignored 2>&1 | tr '\134' /)
-          printf '%s\n' "$targets" | grep -E '^ *Running '
-          names=$(printf '%s\n' "$targets" | awk '/^ *Running / { t = ($2 == "unittests") ? $2 " " $3 : $2; next } /: test$/ { sub(/: test$/, ""); print t ": " $0 }')$'\n'
-          names+=$(printf '%s\n' "$docs" | sed -n 's/: test$//p' | sed 's#^#doc: #')
+          work=$(mktemp -d)
+          # Each command's whole output reaches the log when it fails, before the step fails.
+          if ! cargo test --workspace --features test-support --tests --no-run --message-format=json > "$work/artifacts.json" 2> "$work/artifacts.err"; then
+            jq -r 'select(.reason == "compiler-message") | .message.rendered' "$work/artifacts.json"
+            cat "$work/artifacts.err"
+            echo "tests: cargo test --workspace --features test-support --tests --no-run failed" >&2
+            exit 1
+          fi
+          if ! cargo metadata --no-deps --format-version 1 > "$work/metadata.json" 2> "$work/metadata.err"; then
+            cat "$work/metadata.err"
+            echo "tests: cargo metadata failed" >&2
+            exit 1
+          fi
+          jq -r --slurpfile meta "$work/metadata.json" '
+            ($meta[0].packages | map({key: .id, value: .name}) | from_entries) as $names
+            | select(.reason == "compiler-artifact" and .executable != null and .profile.test)
+            | [($names[.package_id] // "UNKNOWN PACKAGE " + .package_id), .target.kind[0], .target.name, .executable] | join("\t")
+          ' "$work/artifacts.json" | tr -d '\r' > "$work/executables.tsv"
+          names=''
+          while IFS=$'\t' read -r package kind target exe; do
+            echo "tests: listing $package $kind $target: $exe"
+            if ! "$exe" --list --ignored > "$work/one.txt" 2>&1; then
+              cat "$work/one.txt"
+              echo "tests: $exe --list --ignored failed" >&2
+              exit 1
+            fi
+            names+=$(tr -d '\r' < "$work/one.txt" | sed -n 's/: test$//p' | sed "s#^#$package $kind $target: #")$'\n'
+          done < "$work/executables.tsv"
+          if ! cargo test --workspace --doc -- --list --ignored > "$work/docs.txt" 2>&1; then
+            cat "$work/docs.txt"
+            echo "tests: cargo test --workspace --doc -- --list --ignored failed" >&2
+            exit 1
+          fi
+          names+=$(tr -d '\r' < "$work/docs.txt" | sed -n 's/: test$//p' | tr '\134' / | sed 's#^#doc: #')
           list=''
           unknown=0
           while IFS= read -r name; do
