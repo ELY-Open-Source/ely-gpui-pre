@@ -804,7 +804,10 @@ impl WindowsWindowInner {
             return None;
         }
         // A see-through backdrop paints the side and bottom frames too, as an empty band.
-        if see_through(self.state.background_appearance.get()) && !self.state.is_maximized() {
+        if self.is_resizable
+            && see_through(self.state.background_appearance.get())
+            && !self.state.is_maximized()
+        {
             return Some(0);
         }
 
@@ -1040,8 +1043,8 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if see_through(self.state.background_appearance.get()) {
-            if !self.is_resizable || self.state.is_maximized() {
+        if self.is_resizable && see_through(self.state.background_appearance.get()) {
+            if self.state.is_maximized() {
                 return drag_area;
             }
             let mut client = RECT::default();
@@ -1920,6 +1923,15 @@ pub(crate) fn reframe(rect: RECT, frame_x: i32, frame_y: i32, see_through: bool)
     }
 }
 
+/// A restored window's size beyond its client: none when `see_through`, the side and bottom frames otherwise.
+pub(crate) fn frame_offsets(frame_x: i32, frame_y: i32, see_through: bool) -> (i32, i32) {
+    if see_through {
+        (0, 0)
+    } else {
+        (2 * frame_x, frame_y)
+    }
+}
+
 pub(crate) fn notify_frame_changed(handle: HWND) {
     unsafe {
         SetWindowPos(
@@ -1960,7 +1972,9 @@ fn move_moved_nothing(
 
 #[cfg(test)]
 mod tests {
-    use super::{Pixels, Point, edge_hit, logical_point, move_moved_nothing, reframe, resizes};
+    use super::{
+        Pixels, Point, edge_hit, frame_offsets, logical_point, move_moved_nothing, reframe, resizes,
+    };
     use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 
     fn device(x: i16, y: i16, scale: f32) -> (Option<(i16, i16)>, Point<Pixels>) {
@@ -2070,5 +2084,30 @@ mod tests {
             (back.left, back.top, back.right, back.bottom),
             (100, 50, 500, 350)
         );
+    }
+
+    #[test]
+    fn the_frame_offsets_follow_the_size_a_refit_gains_or_loses() {
+        let window = RECT {
+            left: 100,
+            top: 50,
+            right: 500,
+            bottom: 350,
+        };
+        let size = |r: RECT| (r.right - r.left, r.bottom - r.top);
+        for see_through in [true, false] {
+            let (width, height) = size(window);
+            let (refit_width, refit_height) = size(reframe(window, 8, 9, see_through));
+            let (was_width, was_height) = frame_offsets(8, 9, !see_through);
+            let (now_width, now_height) = frame_offsets(8, 9, see_through);
+            assert_eq!(width - refit_width, was_width - now_width, "{see_through}");
+            assert_eq!(
+                height - refit_height,
+                was_height - now_height,
+                "{see_through}"
+            );
+        }
+        assert_eq!(frame_offsets(8, 9, true), (0, 0));
+        assert_eq!(frame_offsets(8, 9, false), (16, 9));
     }
 }
