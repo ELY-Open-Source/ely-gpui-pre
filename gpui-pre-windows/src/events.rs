@@ -1112,6 +1112,13 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // A see-through window's resize edges lie over its content, so the press goes to the system's resize first.
+        if button == MouseButton::Left
+            && resizes(wparam.0 as u32)
+            && see_through(self.state.background_appearance.get())
+        {
+            return None;
+        }
         if let Some(mut func) = self.state.callbacks.input.take() {
             let scale_factor = self.state.scale_factor.get();
             let mut cursor_point = POINT {
@@ -1897,6 +1904,11 @@ fn edge_hit(x: i32, y: i32, width: i32, height: i32, frame_x: i32, frame_y: i32)
     })
 }
 
+/// Whether a hit-test code names one of the eight resize edges.
+fn resizes(hit: u32) -> bool {
+    (HTLEFT..=HTBOTTOMRIGHT).contains(&hit)
+}
+
 /// `rect` without its side and bottom frames when `see_through`, with them otherwise; its top stays.
 pub(crate) fn reframe(rect: RECT, frame_x: i32, frame_y: i32, see_through: bool) -> RECT {
     let sign = if see_through { 1 } else { -1 };
@@ -1948,7 +1960,7 @@ fn move_moved_nothing(
 
 #[cfg(test)]
 mod tests {
-    use super::{Pixels, Point, edge_hit, logical_point, move_moved_nothing, reframe};
+    use super::{Pixels, Point, edge_hit, logical_point, move_moved_nothing, reframe, resizes};
     use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 
     fn device(x: i16, y: i16, scale: f32) -> (Option<(i16, i16)>, Point<Pixels>) {
@@ -2010,6 +2022,33 @@ mod tests {
         assert_eq!(hit(392, 150), Some(HTRIGHT));
         for (x, y) in [(8, 150), (391, 150), (200, 9), (200, 290), (200, 150)] {
             assert_eq!(hit(x, y), None, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn only_the_eight_resize_edges_resize() {
+        for hit in [
+            HTLEFT,
+            HTRIGHT,
+            HTTOP,
+            HTTOPLEFT,
+            HTTOPRIGHT,
+            HTBOTTOM,
+            HTBOTTOMLEFT,
+            HTBOTTOMRIGHT,
+        ] {
+            assert!(resizes(hit), "{hit}");
+        }
+        for hit in [
+            HTCLIENT,
+            HTCAPTION,
+            HTMINBUTTON,
+            HTMAXBUTTON,
+            HTCLOSE,
+            HTSYSMENU,
+            HTBORDER,
+        ] {
+            assert!(!resizes(hit), "{hit}");
         }
     }
 
