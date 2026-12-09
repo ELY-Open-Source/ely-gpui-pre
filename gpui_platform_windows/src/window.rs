@@ -266,7 +266,11 @@ impl WindowsWindowInner {
         let hwnd = self.hwnd;
         let dpi = unsafe { GetDpiForWindow(hwnd) };
         let (frame_x, frame_y) = (get_frame_thicknessx(dpi), get_frame_thicknessy(dpi));
-        if let Some(mut status) = self.state.initial_placement.take() {
+        if let Some(saved) = self.state.fullscreen.take() {
+            self.state
+                .fullscreen
+                .set(Some(saved.reframed(frame_x, frame_y, see_through)));
+        } else if let Some(mut status) = self.state.initial_placement.take() {
             status.placement.rcNormalPosition = reframe(
                 status.placement.rcNormalPosition,
                 frame_x,
@@ -1441,6 +1445,26 @@ struct StyleAndBounds {
     cy: i32,
 }
 
+impl StyleAndBounds {
+    /// These bounds without the side and bottom frames when `see_through`, with them otherwise.
+    fn reframed(self, frame_x: i32, frame_y: i32, see_through: bool) -> Self {
+        let outer = RECT {
+            left: self.x,
+            top: self.y,
+            right: self.x + self.cx,
+            bottom: self.y + self.cy,
+        };
+        let rect = reframe(outer, frame_x, frame_y, see_through);
+        Self {
+            x: rect.left,
+            y: rect.top,
+            cx: rect.right - rect.left,
+            cy: rect.bottom - rect.top,
+            ..self
+        }
+    }
+}
+
 #[repr(C)]
 struct WINDOWCOMPOSITIONATTRIBDATA {
     attrib: u32,
@@ -1809,9 +1833,26 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::ClickState;
+    use super::{ClickState, StyleAndBounds};
     use gpui::{DevicePixels, MouseButton, point};
     use std::time::Duration;
+    use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+
+    #[test]
+    fn the_bounds_saved_for_fullscreen_follow_a_refit() {
+        let opaque = StyleAndBounds {
+            style: WS_OVERLAPPEDWINDOW,
+            x: 100,
+            y: 50,
+            cx: 400,
+            cy: 300,
+        };
+        let glass = opaque.reframed(8, 9, true);
+        assert_eq!((glass.x, glass.y, glass.cx, glass.cy), (108, 50, 384, 291));
+        assert_eq!(glass.style, WS_OVERLAPPEDWINDOW);
+        let back = glass.reframed(8, 9, false);
+        assert_eq!((back.x, back.y, back.cx, back.cy), (100, 50, 400, 300));
+    }
 
     #[test]
     fn test_double_click_interval() {
