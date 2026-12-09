@@ -297,8 +297,13 @@ impl WindowsWindowInner {
                 .context("refitting the frame")
                 .log_err();
         }
-        self.state.border_offset.update(hwnd).log_err();
-        log::info!("window: frame refit, see-through {see_through}");
+        // Measuring here would read a fullscreen or maximized frame, so the restored frame is set instead.
+        let (width, height) = frame_offsets(frame_x, frame_y, see_through);
+        self.state.border_offset.width_offset.set(width);
+        self.state.border_offset.height_offset.set(height);
+        log::info!(
+            "window: frame refit, see-through {see_through}, frame offsets {width}x{height}"
+        );
     }
 
     pub(crate) fn unregister(&self) {
@@ -1006,7 +1011,10 @@ impl PlatformWindow for WindowsWindow {
                 set_system_backdrop(hwnd, build_number, Some(DWMSBT_TABBEDWINDOW));
             }
         }
-        if self.inner.hide_title_bar && was != see_through(background_appearance) {
+        if self.inner.hide_title_bar
+            && self.inner.is_resizable
+            && was != see_through(background_appearance)
+        {
             self.inner.refit_frame(!was);
         }
     }
