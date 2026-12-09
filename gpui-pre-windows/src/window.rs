@@ -107,8 +107,8 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) hide_title_bar: bool,
     pub(crate) is_movable: bool,
     pub(crate) is_resizable: bool,
-    /// Whether the window was created with a sizing frame (`WS_THICKFRAME`), the frame a see-through backdrop sheds.
-    pub(crate) sizing_frame: bool,
+    /// The style `CreateWindowExW` was given, as `WM_NCCREATE` reports it; fullscreen does not change it.
+    pub(crate) created_style: WINDOW_STYLE,
     pub(crate) is_minimizable: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) validation_number: usize,
@@ -349,7 +349,7 @@ impl WindowsWindowInner {
             hide_title_bar: context.hide_title_bar,
             is_movable: context.is_movable,
             is_resizable: context.is_resizable,
-            sizing_frame: context.sizing_frame,
+            created_style: WINDOW_STYLE(cs.style as u32),
             is_minimizable: context.is_minimizable,
             executor: context.executor.clone(),
             validation_number: context.validation_number,
@@ -477,7 +477,6 @@ struct WindowCreateContext {
     display: WindowsDisplay,
     is_movable: bool,
     is_resizable: bool,
-    sizing_frame: bool,
     is_minimizable: bool,
     min_size: Option<Size<Pixels>>,
     executor: ForegroundExecutor,
@@ -572,7 +571,6 @@ impl WindowsWindow {
             display,
             is_movable: params.is_movable,
             is_resizable: params.is_resizable,
-            sizing_frame: sizing_frame(&params.kind, params.is_resizable, params.is_minimizable),
             is_minimizable: params.is_minimizable,
             min_size: params.window_min_size,
             executor,
@@ -967,7 +965,7 @@ impl PlatformWindow for WindowsWindow {
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         let was = sheds_frame(
-            self.inner.sizing_frame,
+            self.inner.created_style,
             self.state
                 .background_appearance
                 .replace(background_appearance),
@@ -999,7 +997,7 @@ impl PlatformWindow for WindowsWindow {
             }
         }
         if self.inner.hide_title_bar
-            && was != sheds_frame(self.inner.sizing_frame, background_appearance)
+            && was != sheds_frame(self.inner.created_style, background_appearance)
         {
             self.inner.refit_frame(!was);
         }
@@ -1430,13 +1428,6 @@ impl ClickState {
     }
 }
 
-/// Whether a window of `kind` is created with a sizing frame (`WS_THICKFRAME`).
-fn sizing_frame(kind: &WindowKind, is_resizable: bool, is_minimizable: bool) -> bool {
-    window_style(kind, is_resizable, is_minimizable)
-        .1
-        .contains(WS_THICKFRAME)
-}
-
 /// The extended style and style a window of `kind` is created with.
 fn window_style(
     kind: &WindowKind,
@@ -1859,7 +1850,7 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClickState, StyleAndBounds, sheds_frame, sizing_frame};
+    use super::{ClickState, StyleAndBounds, sheds_frame, window_style};
     use gpui::{DevicePixels, MouseButton, WindowBackgroundAppearance, WindowKind, point};
     use std::time::Duration;
     use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
@@ -1868,7 +1859,7 @@ mod tests {
     fn a_see_through_backdrop_sheds_the_frame_of_a_resizable_window_that_is_no_popup() {
         use WindowBackgroundAppearance::*;
         let sheds = |kind: WindowKind, resizable: bool, appearance| {
-            sheds_frame(sizing_frame(&kind, resizable, true), appearance)
+            sheds_frame(window_style(&kind, resizable, true).1, appearance)
         };
         for appearance in [Transparent, Blurred] {
             assert!(sheds(WindowKind::Normal, true, appearance));
