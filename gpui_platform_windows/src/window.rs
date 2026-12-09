@@ -1430,7 +1430,6 @@ impl ClickState {
     }
 }
 
-#[derive(Copy, Clone)]
 /// The extended style and style a window of `kind` is created with.
 fn window_style(
     kind: &WindowKind,
@@ -1456,6 +1455,7 @@ fn window_style(
     (dwexstyle, dwstyle)
 }
 
+#[derive(Copy, Clone)]
 struct StyleAndBounds {
     style: WINDOW_STYLE,
     x: i32,
