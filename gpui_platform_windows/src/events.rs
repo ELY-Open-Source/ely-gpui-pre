@@ -803,6 +803,10 @@ impl WindowsWindowInner {
         if !self.hide_title_bar || self.state.is_fullscreen() || wparam.0 == 0 {
             return None;
         }
+        // A see-through backdrop paints the side and bottom frames too, as an empty band.
+        if see_through(self.state.background_appearance.get()) && !self.state.is_maximized() {
+            return Some(0);
+        }
 
         unsafe {
             let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
@@ -1036,6 +1040,22 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
+        if see_through(self.state.background_appearance.get()) {
+            if !self.is_resizable || self.state.is_maximized() {
+                return drag_area;
+            }
+            let mut client = RECT::default();
+            unsafe { GetClientRect(handle, &mut client) }.log_err();
+            let edge = edge_hit(
+                cursor_point.x,
+                cursor_point.y,
+                client.right,
+                client.bottom,
+                get_frame_thicknessx(dpi),
+                get_frame_thicknessy(dpi),
+            );
+            return edge.map(|edge| edge as _).or(drag_area);
+        }
         if self.is_resizable
             && !self.state.is_maximized()
             && 0 <= cursor_point.y
@@ -1840,19 +1860,55 @@ pub(crate) fn current_capslock() -> Capslock {
 // borders on Windows:
 // - SM_CXSIZEFRAME: The resize handle.
 // - SM_CXPADDEDBORDER: Additional border space that isn't part of the resize handle.
-fn get_frame_thicknessx(dpi: u32) -> i32 {
+pub(crate) fn get_frame_thicknessx(dpi: u32) -> i32 {
     let resize_frame_thickness = unsafe { GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) };
     let padding_thickness = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
     resize_frame_thickness + padding_thickness
 }
 
-fn get_frame_thicknessy(dpi: u32) -> i32 {
+pub(crate) fn get_frame_thicknessy(dpi: u32) -> i32 {
     let resize_frame_thickness = unsafe { GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) };
     let padding_thickness = unsafe { GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) };
     resize_frame_thickness + padding_thickness
 }
 
-fn notify_frame_changed(handle: HWND) {
+/// Whether the backdrop paints the whole window rectangle, its frames included.
+pub(crate) fn see_through(appearance: WindowBackgroundAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
+    )
+}
+
+/// The resize edge at a client point, within a frame along each edge of a client that fills the window.
+fn edge_hit(x: i32, y: i32, width: i32, height: i32, frame_x: i32, frame_y: i32) -> Option<u32> {
+    let (top, bottom) = (y < frame_y, y >= height - frame_y);
+    let (left, right) = (x < frame_x, x >= width - frame_x);
+    Some(match (top, bottom, left, right) {
+        (true, _, true, _) => HTTOPLEFT,
+        (true, _, _, true) => HTTOPRIGHT,
+        (true, ..) => HTTOP,
+        (_, true, true, _) => HTBOTTOMLEFT,
+        (_, true, _, true) => HTBOTTOMRIGHT,
+        (_, true, ..) => HTBOTTOM,
+        (.., true, _) => HTLEFT,
+        (.., true) => HTRIGHT,
+        _ => return None,
+    })
+}
+
+/// `rect` without its side and bottom frames when `see_through`, with them otherwise; its top stays.
+pub(crate) fn reframe(rect: RECT, frame_x: i32, frame_y: i32, see_through: bool) -> RECT {
+    let sign = if see_through { 1 } else { -1 };
+    RECT {
+        left: rect.left + sign * frame_x,
+        top: rect.top,
+        right: rect.right - sign * frame_x,
+        bottom: rect.bottom - sign * frame_y,
+    }
+}
+
+pub(crate) fn notify_frame_changed(handle: HWND) {
     unsafe {
         SetWindowPos(
             handle,
@@ -1892,7 +1948,8 @@ fn move_moved_nothing(
 
 #[cfg(test)]
 mod tests {
-    use super::{Pixels, Point, logical_point, move_moved_nothing};
+    use super::{Pixels, Point, edge_hit, logical_point, move_moved_nothing, reframe};
+    use windows::Win32::{Foundation::RECT, UI::WindowsAndMessaging::*};
 
     fn device(x: i16, y: i16, scale: f32) -> (Option<(i16, i16)>, Point<Pixels>) {
         (Some((x, y)), logical_point(x as f32, y as f32, scale))
@@ -1938,5 +1995,41 @@ mod tests {
         assert!(!move_moved_nothing(
             false, false, at, None, position, position
         ));
+    }
+
+    #[test]
+    fn a_see_through_window_resizes_from_every_edge_of_its_client() {
+        let hit = |x, y| edge_hit(x, y, 400, 300, 8, 9);
+        assert_eq!(hit(0, 0), Some(HTTOPLEFT));
+        assert_eq!(hit(399, 8), Some(HTTOPRIGHT));
+        assert_eq!(hit(7, 299), Some(HTBOTTOMLEFT));
+        assert_eq!(hit(392, 291), Some(HTBOTTOMRIGHT));
+        assert_eq!(hit(200, 0), Some(HTTOP));
+        assert_eq!(hit(200, 291), Some(HTBOTTOM));
+        assert_eq!(hit(0, 150), Some(HTLEFT));
+        assert_eq!(hit(392, 150), Some(HTRIGHT));
+        for (x, y) in [(8, 150), (391, 150), (200, 9), (200, 290), (200, 150)] {
+            assert_eq!(hit(x, y), None, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn reframing_keeps_the_client_where_it_was() {
+        let window = RECT {
+            left: 100,
+            top: 50,
+            right: 500,
+            bottom: 350,
+        };
+        let client = reframe(window, 8, 9, true);
+        assert_eq!(
+            (client.left, client.top, client.right, client.bottom),
+            (108, 50, 492, 341)
+        );
+        let back = reframe(client, 8, 9, false);
+        assert_eq!(
+            (back.left, back.top, back.right, back.bottom),
+            (100, 50, 500, 350)
+        );
     }
 }
