@@ -804,8 +804,7 @@ impl WindowsWindowInner {
             return None;
         }
         // A see-through backdrop paints the side and bottom frames too, as an empty band.
-        if self.sizing_frame
-            && see_through(self.state.background_appearance.get())
+        if sheds_frame(self.sizing_frame, self.state.background_appearance.get())
             && !self.state.is_maximized()
         {
             return Some(0);
@@ -1043,7 +1042,7 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.sizing_frame && see_through(self.state.background_appearance.get()) {
+        if sheds_frame(self.sizing_frame, self.state.background_appearance.get()) {
             if self.state.is_maximized() {
                 return drag_area;
             }
@@ -1118,8 +1117,7 @@ impl WindowsWindowInner {
         // A see-through window's resize edges lie over its content, so the press goes to the system's resize first.
         if button == MouseButton::Left
             && resizes(wparam.0 as u32)
-            && self.sizing_frame
-            && see_through(self.state.background_appearance.get())
+            && sheds_frame(self.sizing_frame, self.state.background_appearance.get())
         {
             return None;
         }
@@ -1889,6 +1887,11 @@ pub(crate) fn see_through(appearance: WindowBackgroundAppearance) -> bool {
         appearance,
         WindowBackgroundAppearance::Transparent | WindowBackgroundAppearance::Blurred
     )
+}
+
+/// Whether a window drops its side and bottom frames: it has a sizing frame and its backdrop is see-through.
+pub(crate) fn sheds_frame(sizing_frame: bool, appearance: WindowBackgroundAppearance) -> bool {
+    sizing_frame && see_through(appearance)
 }
 
 /// The resize edge at a client point, within a frame along each edge of a client that fills the window.

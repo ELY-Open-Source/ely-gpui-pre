@@ -572,7 +572,7 @@ impl WindowsWindow {
             display,
             is_movable: params.is_movable,
             is_resizable: params.is_resizable,
-            sizing_frame: dwstyle.contains(WS_THICKFRAME),
+            sizing_frame: sizing_frame(&params.kind, params.is_resizable, params.is_minimizable),
             is_minimizable: params.is_minimizable,
             min_size: params.window_min_size,
             executor,
@@ -966,7 +966,8 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
-        let was = see_through(
+        let was = sheds_frame(
+            self.inner.sizing_frame,
             self.state
                 .background_appearance
                 .replace(background_appearance),
@@ -998,8 +999,7 @@ impl PlatformWindow for WindowsWindow {
             }
         }
         if self.inner.hide_title_bar
-            && self.inner.sizing_frame
-            && was != see_through(background_appearance)
+            && was != sheds_frame(self.inner.sizing_frame, background_appearance)
         {
             self.inner.refit_frame(!was);
         }
@@ -1430,6 +1430,13 @@ impl ClickState {
     }
 }
 
+/// Whether a window of `kind` is created with a sizing frame (`WS_THICKFRAME`).
+fn sizing_frame(kind: &WindowKind, is_resizable: bool, is_minimizable: bool) -> bool {
+    window_style(kind, is_resizable, is_minimizable)
+        .1
+        .contains(WS_THICKFRAME)
+}
+
 /// The extended style and style a window of `kind` is created with.
 fn window_style(
     kind: &WindowKind,
@@ -1852,24 +1859,28 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClickState, StyleAndBounds, window_style};
-    use gpui::{DevicePixels, MouseButton, WindowKind, point};
+    use super::{ClickState, StyleAndBounds, sheds_frame, sizing_frame};
+    use gpui::{DevicePixels, MouseButton, WindowBackgroundAppearance, WindowKind, point};
     use std::time::Duration;
-    use windows::Win32::UI::WindowsAndMessaging::{WS_OVERLAPPEDWINDOW, WS_THICKFRAME};
+    use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
 
     #[test]
-    fn only_a_resizable_window_that_is_no_popup_has_a_sizing_frame() {
-        let sizing = |kind: WindowKind, resizable: bool| {
-            window_style(&kind, resizable, true)
-                .1
-                .contains(WS_THICKFRAME)
+    fn a_see_through_backdrop_sheds_the_frame_of_a_resizable_window_that_is_no_popup() {
+        use WindowBackgroundAppearance::*;
+        let sheds = |kind: WindowKind, resizable: bool, appearance| {
+            sheds_frame(sizing_frame(&kind, resizable, true), appearance)
         };
-        assert!(sizing(WindowKind::Normal, true));
-        assert!(sizing(WindowKind::Floating, true));
-        assert!(sizing(WindowKind::Dialog, true));
-        assert!(!sizing(WindowKind::PopUp, true));
-        assert!(!sizing(WindowKind::Normal, false));
-        assert!(!sizing(WindowKind::Dialog, false));
+        for appearance in [Transparent, Blurred] {
+            assert!(sheds(WindowKind::Normal, true, appearance));
+            assert!(sheds(WindowKind::Floating, true, appearance));
+            assert!(sheds(WindowKind::Dialog, true, appearance));
+            assert!(!sheds(WindowKind::PopUp, true, appearance));
+            assert!(!sheds(WindowKind::Normal, false, appearance));
+            assert!(!sheds(WindowKind::Dialog, false, appearance));
+        }
+        for appearance in [Opaque, MicaBackdrop, MicaAltBackdrop] {
+            assert!(!sheds(WindowKind::Normal, true, appearance));
+        }
     }
 
     #[test]
