@@ -107,6 +107,8 @@ pub(crate) struct WindowsWindowInner {
     pub(crate) hide_title_bar: bool,
     pub(crate) is_movable: bool,
     pub(crate) is_resizable: bool,
+    /// Whether the window was created with a sizing frame (`WS_THICKFRAME`), the frame a see-through backdrop sheds.
+    pub(crate) sizing_frame: bool,
     pub(crate) is_minimizable: bool,
     pub(crate) executor: ForegroundExecutor,
     pub(crate) validation_number: usize,
@@ -347,6 +349,7 @@ impl WindowsWindowInner {
             hide_title_bar: context.hide_title_bar,
             is_movable: context.is_movable,
             is_resizable: context.is_resizable,
+            sizing_frame: context.sizing_frame,
             is_minimizable: context.is_minimizable,
             executor: context.executor.clone(),
             validation_number: context.validation_number,
@@ -474,6 +477,7 @@ struct WindowCreateContext {
     display: WindowsDisplay,
     is_movable: bool,
     is_resizable: bool,
+    sizing_frame: bool,
     is_minimizable: bool,
     min_size: Option<Size<Pixels>>,
     executor: ForegroundExecutor,
@@ -546,27 +550,8 @@ impl WindowsWindow {
                 .unwrap_or(""),
         );
 
-        let (mut dwexstyle, dwstyle) = if params.kind == WindowKind::PopUp {
-            (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0))
-        } else {
-            let mut dwstyle = WS_SYSMENU;
-
-            if params.is_resizable {
-                dwstyle |= WS_THICKFRAME | WS_MAXIMIZEBOX;
-            }
-
-            if params.is_minimizable {
-                dwstyle |= WS_MINIMIZEBOX;
-            }
-            let dwexstyle = if params.kind == WindowKind::Dialog {
-                dwstyle |= WS_POPUP | WS_CAPTION;
-                WS_EX_DLGMODALFRAME
-            } else {
-                WS_EX_APPWINDOW
-            };
-
-            (dwexstyle, dwstyle)
-        };
+        let (mut dwexstyle, dwstyle) =
+            window_style(&params.kind, params.is_resizable, params.is_minimizable);
         if graphics.uses_direct_composition() {
             dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
         }
@@ -587,6 +572,7 @@ impl WindowsWindow {
             display,
             is_movable: params.is_movable,
             is_resizable: params.is_resizable,
+            sizing_frame: dwstyle.contains(WS_THICKFRAME),
             is_minimizable: params.is_minimizable,
             min_size: params.window_min_size,
             executor,
@@ -1012,7 +998,7 @@ impl PlatformWindow for WindowsWindow {
             }
         }
         if self.inner.hide_title_bar
-            && self.inner.is_resizable
+            && self.inner.sizing_frame
             && was != see_through(background_appearance)
         {
             self.inner.refit_frame(!was);
@@ -1445,6 +1431,31 @@ impl ClickState {
 }
 
 #[derive(Copy, Clone)]
+/// The extended style and style a window of `kind` is created with.
+fn window_style(
+    kind: &WindowKind,
+    is_resizable: bool,
+    is_minimizable: bool,
+) -> (WINDOW_EX_STYLE, WINDOW_STYLE) {
+    if *kind == WindowKind::PopUp {
+        return (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WINDOW_STYLE(0x0));
+    }
+    let mut dwstyle = WS_SYSMENU;
+    if is_resizable {
+        dwstyle |= WS_THICKFRAME | WS_MAXIMIZEBOX;
+    }
+    if is_minimizable {
+        dwstyle |= WS_MINIMIZEBOX;
+    }
+    let dwexstyle = if *kind == WindowKind::Dialog {
+        dwstyle |= WS_POPUP | WS_CAPTION;
+        WS_EX_DLGMODALFRAME
+    } else {
+        WS_EX_APPWINDOW
+    };
+    (dwexstyle, dwstyle)
+}
+
 struct StyleAndBounds {
     style: WINDOW_STYLE,
     x: i32,
@@ -1841,10 +1852,25 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClickState, StyleAndBounds};
-    use gpui::{DevicePixels, MouseButton, point};
+    use super::{ClickState, StyleAndBounds, window_style};
+    use gpui::{DevicePixels, MouseButton, WindowKind, point};
     use std::time::Duration;
-    use windows::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW;
+    use windows::Win32::UI::WindowsAndMessaging::{WS_OVERLAPPEDWINDOW, WS_THICKFRAME};
+
+    #[test]
+    fn only_a_resizable_window_that_is_no_popup_has_a_sizing_frame() {
+        let sizing = |kind: WindowKind, resizable: bool| {
+            window_style(&kind, resizable, true)
+                .1
+                .contains(WS_THICKFRAME)
+        };
+        assert!(sizing(WindowKind::Normal, true));
+        assert!(sizing(WindowKind::Floating, true));
+        assert!(sizing(WindowKind::Dialog, true));
+        assert!(!sizing(WindowKind::PopUp, true));
+        assert!(!sizing(WindowKind::Normal, false));
+        assert!(!sizing(WindowKind::Dialog, false));
+    }
 
     #[test]
     fn the_bounds_saved_for_fullscreen_follow_a_refit() {

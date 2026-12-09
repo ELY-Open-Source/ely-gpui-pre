@@ -804,7 +804,7 @@ impl WindowsWindowInner {
             return None;
         }
         // A see-through backdrop paints the side and bottom frames too, as an empty band.
-        if self.is_resizable
+        if self.sizing_frame
             && see_through(self.state.background_appearance.get())
             && !self.state.is_maximized()
         {
@@ -1043,7 +1043,7 @@ impl WindowsWindowInner {
         };
 
         unsafe { ScreenToClient(handle, &mut cursor_point).ok().log_err() };
-        if self.is_resizable && see_through(self.state.background_appearance.get()) {
+        if self.sizing_frame && see_through(self.state.background_appearance.get()) {
             if self.state.is_maximized() {
                 return drag_area;
             }
@@ -1118,6 +1118,7 @@ impl WindowsWindowInner {
         // A see-through window's resize edges lie over its content, so the press goes to the system's resize first.
         if button == MouseButton::Left
             && resizes(wparam.0 as u32)
+            && self.sizing_frame
             && see_through(self.state.background_appearance.get())
         {
             return None;
