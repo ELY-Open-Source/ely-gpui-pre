@@ -261,6 +261,42 @@ impl WindowsWindowState {
 }
 
 impl WindowsWindowInner {
+    /// Keeps the client in place while the side and bottom frames go (`see_through`) or come back.
+    pub(crate) fn refit_frame(&self, see_through: bool) {
+        let hwnd = self.hwnd;
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let (frame_x, frame_y) = (get_frame_thicknessx(dpi), get_frame_thicknessy(dpi));
+        if let Some(mut status) = self.state.initial_placement.take() {
+            status.placement.rcNormalPosition = reframe(
+                status.placement.rcNormalPosition,
+                frame_x,
+                frame_y,
+                see_through,
+            );
+            self.state.initial_placement.set(Some(status));
+            notify_frame_changed(hwnd);
+        } else {
+            let mut placement = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()
+            };
+            unsafe { GetWindowPlacement(hwnd, &mut placement) }
+                .context("reading the placement to refit the frame")
+                .log_err();
+            placement.rcNormalPosition =
+                reframe(placement.rcNormalPosition, frame_x, frame_y, see_through);
+            if placement.showCmd == SW_SHOWNORMAL.0 as u32 {
+                placement.showCmd = SW_SHOWNOACTIVATE.0 as u32;
+            }
+            notify_frame_changed(hwnd);
+            unsafe { SetWindowPlacement(hwnd, &placement) }
+                .context("refitting the frame")
+                .log_err();
+        }
+        self.state.border_offset.update(hwnd).log_err();
+        log::info!("window: frame refit, see-through {see_through}");
+    }
+
     pub(crate) fn unregister(&self) {
         if let Some(platform) = self.platform.upgrade() {
             platform.unregister_window(self.hwnd);
@@ -935,7 +971,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
-        self.state.background_appearance.set(background_appearance);
+        let was = see_through(
+            self.state
+                .background_appearance
+                .replace(background_appearance),
+        );
         let hwnd = self.inner.hwnd;
         let build_number = self.inner.windows_build_number;
 
@@ -961,6 +1001,9 @@ impl PlatformWindow for WindowsWindow {
                 set_window_composition_attribute(hwnd, build_number, None, 0);
                 set_system_backdrop(hwnd, build_number, Some(DWMSBT_TABBEDWINDOW));
             }
+        }
+        if self.inner.hide_title_bar && was != see_through(background_appearance) {
+            self.inner.refit_frame(!was);
         }
     }
 
