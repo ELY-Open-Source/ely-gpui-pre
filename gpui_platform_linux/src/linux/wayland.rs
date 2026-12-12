@@ -4,6 +4,7 @@ mod cursor;
 mod display;
 mod held;
 mod popup;
+mod seat;
 mod serial;
 mod window;
 

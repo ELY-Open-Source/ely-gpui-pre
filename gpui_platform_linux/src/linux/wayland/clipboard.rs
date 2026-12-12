@@ -255,6 +255,20 @@ impl Clipboard {
         }
     }
 
+    /// The seat is gone: its sources and offers mean nothing on the next one.
+    pub fn seat_left(&mut self) {
+        if let Some(source) = self.source.take() {
+            source.destroy();
+        }
+        if let Some(source) = self.primary_source.take() {
+            source.destroy();
+        }
+        self.claimed = false;
+        self.primary_claimed = false;
+        self.set_offer(None);
+        self.set_primary_offer(None);
+    }
+
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
         self.cached_read = None;
         // Another client's offer, or none, ends this client's claim.
