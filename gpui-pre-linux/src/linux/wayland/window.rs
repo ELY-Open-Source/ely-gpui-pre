@@ -927,7 +927,9 @@ impl WaylandWindowStatePtr {
             token.set_app_id(app_id);
             // Unpressed, KWin and Mutter mark it urgent instead.
             if let Some(context) = state.client.activation_context() {
-                token.set_serial(context.serial.as_raw(), &state.globals.seat);
+                if let Some(seat) = state.client.seat() {
+                    token.set_serial(context.serial.as_raw(), &seat);
+                }
                 token.set_surface(&context.requesting_surface);
             } else {
                 token.set_surface(&state.surface);
@@ -2146,9 +2148,13 @@ impl PlatformWindow for WaylandWindow {
     fn show_window_menu(&self, position: Point<Pixels>) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
+        let Some(seat) = state.client.seat() else {
+            log::error!("wayland: no wl_seat for the window menu");
+            return;
+        };
         if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel.show_window_menu(
-                &state.globals.seat,
+                &seat,
                 serial.as_raw(),
                 f32::from(position.x) as i32,
                 f32::from(position.y) as i32,
@@ -2159,8 +2165,12 @@ impl PlatformWindow for WaylandWindow {
     fn start_window_move(&self) {
         let state = self.borrow();
         let serial = state.client.get_serial(SerialKind::MousePress);
+        let Some(seat) = state.client.seat() else {
+            log::error!("wayland: no wl_seat to move the window");
+            return;
+        };
         if let Some(toplevel) = state.surface_state.toplevel() {
-            toplevel._move(&state.globals.seat, serial.as_raw());
+            toplevel._move(&seat, serial.as_raw());
         }
     }
 
@@ -2175,9 +2185,13 @@ impl PlatformWindow for WaylandWindow {
 
     fn start_window_resize(&self, edge: gpui::ResizeEdge) {
         let state = self.borrow();
+        let Some(seat) = state.client.seat() else {
+            log::error!("wayland: no wl_seat to resize the window");
+            return;
+        };
         if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel.resize(
-                &state.globals.seat,
+                &seat,
                 state.client.get_serial(SerialKind::MousePress).as_raw(),
                 edge.to_xdg(),
             )
