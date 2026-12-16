@@ -74,11 +74,11 @@ path = "src/gpui_platform_linux.rs"
 doctest = false
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit]
-version = "0.24.0"
+version = "0.25.2"
 features = ["enumn"]
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.accesskit_unix]
-version = "0.22"
+version = "0.24.1"
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.anyhow]
@@ -243,7 +243,7 @@ features = [
 optional = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.xim]
-version = "=0.3.0"
+version = "0.4.0-zed"
 features = [
     "x11rb-xcb",
     "x11rb-client",
