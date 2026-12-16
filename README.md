@@ -8,7 +8,7 @@ Patched crates.io GPUI crates with the changes ELYTerminal, ElyOffice and Ely's 
 
 ## Branches
 
-One branch per upstream version: `0.3.15` and `0.3.16` hold `gpui-pre` snapshots; `gpui-0.3.0` holds Zed's official `gpui` 0.3.0 with all 83 fixes from `0.3.16` replayed. On each branch the first commit is that version's crates as crates.io publishes them, unchanged (on `0.3.16`, the unchanged copy of `gpui-pre-d3d11` is the second commit); each later commit is one change and names the project and commit it came from. `0.3.16` and `gpui-0.3.0` need Rust 1.100. `main` holds this file and `.github/workflows/tests.yml`, which runs the version branches' crate tests on Windows, macOS and Linux, nightly and on request.
+One branch per upstream version: `0.3.15` and `0.3.16` hold `gpui-pre` snapshots; `gpui-0.3.0` holds Zed's official `gpui` 0.3.0 with all 83 fixes from `0.3.16` replayed, and back on 0.3.16's AccessKit 0.25 and `zed-xim` 0.4.0-zed. On each branch the first commit is that version's crates as crates.io publishes them, unchanged (on `0.3.16`, the unchanged copy of `gpui-pre-d3d11` is the second commit); each later commit is one change and names the project and commit it came from. `0.3.16` and `gpui-0.3.0` need Rust 1.100. `main` holds this file and `.github/workflows/tests.yml`, which runs the version branches' crate tests on Windows, macOS and Linux, nightly and on request.
 
 ## Use
 
