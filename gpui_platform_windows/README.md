@@ -1,6 +1,6 @@
-# gpui-pre-windows
+# gpui_platform_windows
 
-crates.io's `gpui-pre-windows` 0.3.15 with five changes for ELYTerminal, which takes it through `[patch.crates-io]`.
+crates.io's `gpui_platform_windows` 0.3.0 with five changes for ELYTerminal, which takes it through `[patch.crates-io]`.
 
 DirectWrite shapes a fallback run with a face of its own choosing. gpui rebuilt that face from its family, weight and style and looked it up again, and the lookup can return another face: for Maple Mono NF CN's italic, its Regular file with an oblique simulation. The Italic file's glyph ids then drew from the Regular file, so CJK text in italic showed other characters (ELYTerminal issue #30). A fallback run now draws with the face DirectWrite served, which the text system keeps.
 
@@ -12,4 +12,4 @@ Windows sends a move when a window repaints under a still pointer, and gpui show
 
 A key bound without key equivalents binds as written, as on macOS. The mapper had folded Shift with a digit or symbol into the shifted character by the main keyboard's layout, so a binding meant for the numpad, whose keys share those names and keep Shift, moved to the main keyboard, by layout.
 
-Remove this fork once a gpui-pre release draws a fallback run with its served face, writes files to the clipboard, keeps the pointer hidden through a move that moved nothing, and switches between Mica and the accents cleanly without extending the frame, and binds a key as written without key equivalents.
+Remove this fork once a gpui release draws a fallback run with its served face, writes files to the clipboard, keeps the pointer hidden through a move that moved nothing, and switches between Mica and the accents cleanly without extending the frame, and binds a key as written without key equivalents.
