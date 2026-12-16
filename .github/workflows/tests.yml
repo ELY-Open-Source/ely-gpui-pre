@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       branch:
-        description: Version branch to test (N.N.N); empty tests every version branch
+        description: Version branch to test (N.N.N for gpui-pre, gpui-N.N.N for gpui); empty tests every version branch
         required: false
         default: ''
   schedule:
@@ -26,13 +26,13 @@ jobs:
           BRANCH: ${{ inputs.branch }}
           REPO: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          if [ -n "$BRANCH" ] && ! [[ $BRANCH =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "tests: '$BRANCH' is not a version branch name (N.N.N)" >&2
+          if [ -n "$BRANCH" ] && ! [[ $BRANCH =~ ^(gpui-)?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "tests: '$BRANCH' is not a version branch name (N.N.N or gpui-N.N.N)" >&2
             exit 1
           fi
           heads=$(git ls-remote --heads "$REPO")
-          lines=$(printf '%s\n' "$heads" | awk -v want="$BRANCH" '{ n = $2; sub("^refs/heads/", "", n); if (n ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && (want == "" || n == want)) print $1, n }')
-          [ -n "$lines" ] || { echo "tests: $REPO has no version branch ${BRANCH:-of the form N.N.N}" >&2; exit 1; }
+          lines=$(printf '%s\n' "$heads" | awk -v want="$BRANCH" '{ n = $2; sub("^refs/heads/", "", n); if (n ~ /^(gpui-)?[0-9]+\.[0-9]+\.[0-9]+$/ && (want == "" || n == want)) print $1, n }')
+          [ -n "$lines" ] || { echo "tests: $REPO has no version branch ${BRANCH:-of the form N.N.N or gpui-N.N.N}" >&2; exit 1; }
           targets=$(printf '%s\n' "$lines" | jq -Rnc '[inputs | split(" ") | {sha: .[0], branch: .[1]}]')
           echo "tests: $targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -78,24 +78,28 @@ jobs:
           printf '[toolchain]\nchannel = "1.100.1"\nprofile = "minimal"\n' > rust-toolchain.toml
           cat Cargo.toml rust-toolchain.toml
           rustup toolchain install --no-self-update
-      # crates.io's gpui-pre leaves out what its tests take from zed's repository; each version takes it from zed main's last commit before that version was published.
-      - name: Give gpui-pre's tests what crates.io's crate leaves out
+      # crates.io's gpui-pre and gpui leave out what their tests take from their repository; a gpui-pre version takes it from zed main's last commit before it was published, a gpui version from its tag in zed-industries/gpui.
+      - name: Give gpui's tests what crates.io's crate leaves out
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gpui-pre/Cargo.toml | head -n 1)
-          case $version in
-            0.3.15) zed=a36d4850f3c087bfef8a3552e2e15d72d97efdf4 ;;
-            0.3.16) zed=344bcda06a42124147911e689684d48a8853ef6b ;;
-            *) echo "tests: gpui-pre/Cargo.toml's version reads '$version', which has no zed commit here" >&2; exit 1 ;;
+          case $BRANCH in gpui-*) core=gpui; platform=gpui_platform ;; *) core=gpui-pre; platform=gpui-pre-platform ;; esac
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' $core/Cargo.toml | head -n 1)
+          case "$core $version" in
+            'gpui-pre 0.3.15') source=zed-industries/zed; ref=a36d4850f3c087bfef8a3552e2e15d72d97efdf4 ;;
+            'gpui-pre 0.3.16') source=zed-industries/zed; ref=344bcda06a42124147911e689684d48a8853ef6b ;;
+            'gpui 0.3.0') source=zed-industries/gpui; ref=v0.3.0 ;;
+            *) echo "tests: $core/Cargo.toml's version reads '$version', which has no source commit here" >&2; exit 1 ;;
           esac
-          echo "tests: gpui-pre $version takes zed $zed"
-          echo "ZED=$zed" >> "$GITHUB_ENV"
+          echo "tests: $core $version takes $source at $ref"
+          echo "SOURCE=$source" >> "$GITHUB_ENV"
+          echo "REF=$ref" >> "$GITHUB_ENV"
+          echo "CORE=$core" >> "$GITHUB_ENV"
           echo "GPUI_VERSION=$version" >> "$GITHUB_ENV"
-          printf '\n[dev-dependencies.gpui_platform]\nversion = "=%s"\npackage = "gpui-pre-platform"\nfeatures = ["font-kit", "wayland", "x11"]\n' "$version" >> gpui-pre/Cargo.toml
+          printf '\n[dev-dependencies.gpui_platform]\nversion = "=%s"\npackage = "%s"\nfeatures = ["font-kit", "wayland", "x11"]\n' "$version" "$platform" >> $core/Cargo.toml
           # 0.3.15's unit tests use #[perf] from zed's util_macros, which is not on crates.io.
-          if grep -rq 'util_macros' gpui-pre/src; then
-            printf '\n[dev-dependencies.util_macros]\ngit = "https://github.com/zed-industries/zed"\nrev = "%s"\n' "$zed" >> gpui-pre/Cargo.toml
+          if grep -rq 'util_macros' $core/src; then
+            printf '\n[dev-dependencies.util_macros]\ngit = "https://github.com/zed-industries/zed"\nrev = "%s"\n' "$ref" >> $core/Cargo.toml
           fi
-          sed -n '/^\[dev-dependencies/,$p' gpui-pre/Cargo.toml
+          sed -n '/^\[dev-dependencies/,$p' $core/Cargo.toml
       # install.sh is for Unix; this is ELYTerminal's CI step for Windows.
       - name: Install huacnlee's cargo on Windows
         if: runner.os == 'Windows'
@@ -143,13 +147,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev \
             libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev
-      # svg_renderer.rs reads two fonts from zed's assets, three folders above gpui-pre/src, which crates.io's crate leaves out.
-      - name: Give gpui-pre's unit tests the fonts it reads
+      # svg_renderer.rs reads two fonts from its repository's assets, three folders above the crate's src, which crates.io's crate leaves out.
+      - name: Give gpui's unit tests the fonts it reads
         run: |
           fonts="$(cd .. && pwd)/assets/fonts"
           while read -r path sum; do
             mkdir -p "$fonts/$(dirname "$path")"
-            curl -fsSL -o "$fonts/$path" "https://raw.githubusercontent.com/zed-industries/zed/$ZED/assets/fonts/$path"
+            curl -fsSL -o "$fonts/$path" "https://raw.githubusercontent.com/$SOURCE/$REF/assets/fonts/$path"
             case $RUNNER_OS in macOS) got=$(shasum -a 256 "$fonts/$path") ;; *) got=$(sha256sum "$fonts/$path") ;; esac
             got=${got%% *}
             echo "tests: $fonts/$path sha256 $got"
@@ -158,7 +162,7 @@ jobs:
           ibm-plex-sans/IBMPlexSans-Regular.ttf 975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5
           lilex/Lilex-Regular.ttf 8a467ad5a1941dc7c9cebaee34e3ed9364a73b48393034e363e4b528bd711d04
           EOF
-      # One invocation runs every unit and integration target; test-support turns on gpui-pre's proptest, futures-concurrency and postage.
+      # One invocation runs every unit and integration target; test-support turns on gpui's proptest, futures-concurrency and postage.
       - name: Unit and integration tests
         run: cargo test --workspace --features test-support --tests
       - name: Doc tests
@@ -171,7 +175,9 @@ jobs:
               '0.3.15 gpui-pre lib gpui: element::global_element_id_tests::frame_cost' | \
               '0.3.15 gpui-pre lib gpui: element::global_element_id_tests::hash_cost' | \
               '0.3.16 gpui-pre lib gpui: element::global_element_id_tests::frame_cost' | \
-              '0.3.16 gpui-pre lib gpui: element::global_element_id_tests::hash_cost')
+              '0.3.16 gpui-pre lib gpui: element::global_element_id_tests::hash_cost' | \
+              '0.3.0 gpui lib gpui: element::global_element_id_tests::frame_cost' | \
+              '0.3.0 gpui lib gpui: element::global_element_id_tests::hash_cost')
                 echo 'upstream marks it `#[ignore = "prints timings; run by hand"]`' ;;
               '0.3.15 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)' | \
               '0.3.16 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 208)')
@@ -180,16 +186,20 @@ jobs:
               '0.3.16 doc: gpui-pre/src/_accessibility.rs - _accessibility (line 231)')
                 echo 'illustrative snippet implementing `Element` for a placeholder `MyCustomTextField`, with `// ...` for the rest; it cannot compile as written' ;;
               '0.3.15 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 8)' | \
-              '0.3.16 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 8)')
+              '0.3.16 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 8)' | \
+              '0.3.0 doc: gpui/src/key_dispatch.rs - key_dispatch (line 8)')
                 echo 'illustrative snippet with `{ ... }` method bodies on a placeholder `Editor`; it cannot compile as written' ;;
               '0.3.15 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 32)' | \
-              '0.3.16 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 32)')
+              '0.3.16 doc: gpui-pre/src/key_dispatch.rs - key_dispatch (line 32)' | \
+              '0.3.0 doc: gpui/src/key_dispatch.rs - key_dispatch (line 32)')
                 echo 'illustrative snippet whose `cx` and `Editor` are placeholders defined nowhere; it cannot compile as written' ;;
               '0.3.15 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse (line 920)' | \
-              '0.3.16 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse (line 922)')
+              '0.3.16 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouse (line 922)' | \
+              '0.3.0 doc: gpui/src/window.rs - window::HitboxBehavior::BlockMouse (line 921)')
                 echo 'illustrative snippet whose event type `EveryMouseEventTypeHere`, `window` and `hitbox` are placeholders; it cannot compile as written' ;;
               '0.3.15 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll (line 944)' | \
-              '0.3.16 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll (line 946)')
+              '0.3.16 doc: gpui-pre/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll (line 946)' | \
+              '0.3.0 doc: gpui/src/window.rs - window::HitboxBehavior::BlockMouseExceptScroll (line 945)')
                 echo 'illustrative snippet whose event type `EveryMouseEventTypeExceptScroll`, `window` and `hitbox` are placeholders; it cannot compile as written' ;;
               *) return 1 ;;
             esac
@@ -242,7 +252,7 @@ jobs:
             fi
           done <<< "$names"
           {
-            echo "### Not run: $BRANCH at $SHA on $RUNNER_OS (gpui-pre $GPUI_VERSION)"
+            echo "### Not run: $BRANCH at $SHA on $RUNNER_OS ($CORE $GPUI_VERSION)"
             echo
             printf '%s' "$list"
           } | tee -a "$GITHUB_STEP_SUMMARY"
