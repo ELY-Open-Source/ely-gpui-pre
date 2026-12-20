@@ -2529,6 +2529,125 @@ mod rounded_rect_tests {
     }
 }
 
+/// Adds the surface's fully opaque part; false when none is.
+///
+/// `area` is the surface inside the client inset. Client decorations draw a
+/// shadow outside it and antialias the pane's edge and corners, so their
+/// region keeps one more pixel in on untiled edges and follows `radii`.
+fn add_opaque_region(
+    mut area: Bounds<i32>,
+    background: WindowBackgroundAppearance,
+    decorations: WindowDecorations,
+    tiling: Tiling,
+    radii: Corners<Pixels>,
+    mut add_rectangle: impl FnMut(i32, i32, i32, i32),
+) -> bool {
+    if background != WindowBackgroundAppearance::Opaque {
+        return false;
+    }
+    if decorations == WindowDecorations::Server {
+        add_rectangle(
+            area.origin.x,
+            area.origin.y,
+            area.size.width,
+            area.size.height,
+        );
+        return true;
+    }
+    if !tiling.top {
+        area.origin.y += 1;
+        area.size.height -= 1;
+    }
+    if !tiling.bottom {
+        area.size.height -= 1;
+    }
+    if !tiling.left {
+        area.origin.x += 1;
+        area.size.width -= 1;
+    }
+    if !tiling.right {
+        area.size.width -= 1;
+    }
+    add_rounded_rect(area, radii, add_rectangle);
+    true
+}
+
+#[cfg(test)]
+mod opaque_region_tests {
+    use super::add_opaque_region;
+    use gpui::{
+        Bounds, Corners, Pixels, Tiling, WindowBackgroundAppearance, WindowDecorations, point, px,
+        size,
+    };
+
+    fn region(
+        background: WindowBackgroundAppearance,
+        decorations: WindowDecorations,
+        tiling: Tiling,
+        radii: Corners<Pixels>,
+    ) -> Option<Vec<(i32, i32, i32, i32)>> {
+        let area = Bounds::new(point(10, 10), size(100, 80));
+        let mut rectangles = Vec::new();
+        add_opaque_region(area, background, decorations, tiling, radii, |x, y, w, h| {
+            rectangles.push((x, y, w, h))
+        })
+        .then_some(rectangles)
+    }
+
+    #[test]
+    fn server_decorations_are_opaque_to_the_edge() {
+        let found = region(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Server,
+            Tiling::default(),
+            Corners::all(px(8.0)),
+        );
+        assert_eq!(found, Some(vec![(10, 10, 100, 80)]));
+    }
+
+    #[test]
+    fn a_floating_client_pane_keeps_a_pixel_in_and_its_corners() {
+        let found = region(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            Tiling::default(),
+            Corners::all(px(4.0)),
+        )
+        .expect("an opaque pane");
+        let (left, top) = (11, 11);
+        let (right, bottom) = (left + 98, top + 78);
+        for &(x, y, w, h) in &found {
+            assert!(x >= left && y >= top && x + w <= right && y + h <= bottom);
+        }
+        assert!(found.contains(&(left, top + 4, 98, 70)), "{found:?}");
+        assert!(!found.iter().any(|&(x, y, _, _)| (x, y) == (left, top)));
+    }
+
+    #[test]
+    fn a_maximized_client_window_is_opaque_to_the_edge() {
+        let found = region(
+            WindowBackgroundAppearance::Opaque,
+            WindowDecorations::Client,
+            Tiling::tiled(),
+            Corners::default(),
+        );
+        assert_eq!(found, Some(vec![(10, 10, 100, 80)]));
+    }
+
+    #[test]
+    fn a_see_through_window_promises_nothing() {
+        for background in [
+            WindowBackgroundAppearance::Transparent,
+            WindowBackgroundAppearance::Blurred,
+        ] {
+            for decorations in [WindowDecorations::Server, WindowDecorations::Client] {
+                let found = region(background, decorations, Tiling::tiled(), Corners::default());
+                assert_eq!(found, None);
+            }
+        }
+    }
+}
+
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
 
@@ -2549,21 +2668,17 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
         .compositor
         .create_region(&state.globals.qh, ());
 
-    // Client decorations include transparent shadows and antialiased corners,
-    // so don't promise the compositor an opaque region.
-    if state.background_appearance == WindowBackgroundAppearance::Opaque
-        && state.decorations == WindowDecorations::Server
-    {
-        region.add(
-            area.origin.x,
-            area.origin.y,
-            area.size.width,
-            area.size.height,
-        );
-
-        // Promise the compositor that this region of the window surface
-        // contains no transparent pixels. This allows the compositor to skip
-        // updating whatever is behind the surface for better performance.
+    // Promise the compositor that this region of the window surface
+    // contains no transparent pixels. This allows the compositor to skip
+    // updating whatever is behind the surface for better performance.
+    if add_opaque_region(
+        area,
+        state.background_appearance,
+        state.decorations,
+        state.tiling,
+        state.client_corner_radii,
+        |x, y, width, height| region.add(x, y, width, height),
+    ) {
         state.surface.set_opaque_region(Some(&region));
     } else {
         state.surface.set_opaque_region(None);
