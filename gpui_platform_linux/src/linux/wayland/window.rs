@@ -2533,13 +2533,14 @@ mod rounded_rect_tests {
 ///
 /// `area` is the surface inside the client inset. Client decorations draw a
 /// shadow outside it and antialias the pane's edge and corners, so their
-/// region keeps one more pixel in on untiled edges and follows `radii`.
+/// region keeps one more pixel in on untiled edges and follows `radii` at
+/// corners whose two edges are both untiled.
 fn add_opaque_region(
     mut area: Bounds<i32>,
     background: WindowBackgroundAppearance,
     decorations: WindowDecorations,
     tiling: Tiling,
-    radii: Corners<Pixels>,
+    mut radii: Corners<Pixels>,
     mut add_rectangle: impl FnMut(i32, i32, i32, i32),
 ) -> bool {
     if background != WindowBackgroundAppearance::Opaque {
@@ -2567,6 +2568,17 @@ fn add_opaque_region(
     }
     if !tiling.right {
         area.size.width -= 1;
+    }
+    // A configure lands before the next frame resets the pane's radii.
+    for (radius, tiled) in [
+        (&mut radii.top_left, tiling.top || tiling.left),
+        (&mut radii.top_right, tiling.top || tiling.right),
+        (&mut radii.bottom_left, tiling.bottom || tiling.left),
+        (&mut radii.bottom_right, tiling.bottom || tiling.right),
+    ] {
+        if tiled {
+            *radius = px(0.0);
+        }
     }
     add_rounded_rect(area, radii, add_rectangle);
     true
@@ -2625,13 +2637,35 @@ mod opaque_region_tests {
 
     #[test]
     fn a_maximized_client_window_is_opaque_to_the_edge() {
+        // The pane's radii may still be set when the configure arrives.
+        for radii in [Corners::default(), Corners::all(px(8.0))] {
+            let found = region(
+                WindowBackgroundAppearance::Opaque,
+                WindowDecorations::Client,
+                Tiling::tiled(),
+                radii,
+            );
+            assert_eq!(found, Some(vec![(10, 10, 100, 80)]));
+        }
+    }
+
+    #[test]
+    fn a_window_tiled_left_rounds_only_its_right_corners() {
+        let tiling = Tiling {
+            left: true,
+            ..Tiling::default()
+        };
         let found = region(
             WindowBackgroundAppearance::Opaque,
             WindowDecorations::Client,
-            Tiling::tiled(),
-            Corners::default(),
-        );
-        assert_eq!(found, Some(vec![(10, 10, 100, 80)]));
+            tiling,
+            Corners::all(px(4.0)),
+        )
+        .expect("an opaque pane");
+        assert!(found.contains(&(10, 11, 97, 1)), "{found:?}");
+        assert!(found.contains(&(10, 88, 97, 1)), "{found:?}");
+        assert!(found.contains(&(10, 15, 99, 70)), "{found:?}");
+        assert!(found.iter().all(|&(x, ..)| x == 10), "{found:?}");
     }
 
     #[test]
