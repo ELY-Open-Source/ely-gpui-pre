@@ -33,6 +33,7 @@ use wayland_protocols::{
 use wayland_protocols_plasma::blur::client::org_kde_kwin_blur;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1;
 
+use crate::linux::gpu_recovery::GpuRecovery;
 use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
@@ -139,6 +140,7 @@ pub struct WaylandWindowState {
     active: bool,
     hovered: bool,
     redraw_requested: bool,
+    gpu_recovery: GpuRecovery,
     presentation: PresentationState,
     pending_frame_callback: Option<wl_callback::WlCallback>,
     in_progress_configure: Option<InProgressConfigure>,
@@ -652,6 +654,7 @@ impl WaylandWindowState {
             active: false,
             hovered: false,
             redraw_requested: false,
+            gpu_recovery: GpuRecovery::default(),
             presentation: PresentationState::Unpresented,
             pending_frame_callback: None,
             in_progress_window_controls: None,
@@ -2120,12 +2123,7 @@ impl PlatformWindow for WaylandWindow {
                     .display_ptr()
                     .cast::<std::ffi::c_void>(),
             };
-            match renderer.recover(&raw_window) {
-                Ok(()) => {}
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
-            }
+            state.gpu_recovery.attempt(|| renderer.recover(&raw_window));
 
             state.redraw_requested = true;
             return;
@@ -2600,9 +2598,14 @@ mod opaque_region_tests {
     ) -> Option<Vec<(i32, i32, i32, i32)>> {
         let area = Bounds::new(point(10, 10), size(100, 80));
         let mut rectangles = Vec::new();
-        add_opaque_region(area, background, decorations, tiling, radii, |x, y, w, h| {
-            rectangles.push((x, y, w, h))
-        })
+        add_opaque_region(
+            area,
+            background,
+            decorations,
+            tiling,
+            radii,
+            |x, y, w, h| rectangles.push((x, y, w, h)),
+        )
         .then_some(rectangles)
     }
 

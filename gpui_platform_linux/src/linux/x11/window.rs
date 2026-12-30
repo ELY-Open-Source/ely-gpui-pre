@@ -2,6 +2,7 @@ use anyhow::{Context as _, anyhow};
 use x11rb::connection::RequestConnection;
 
 use crate::linux::X11ClientStatePtr;
+use crate::linux::gpu_recovery::GpuRecovery;
 use gpui::{
     AnyWindowHandle, Bounds, Decorations, DevicePixels, ForegroundExecutor, GpuSpecs, Modifiers,
     Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
@@ -285,6 +286,7 @@ pub struct X11WindowState {
     visibility: WindowVisibility,
     hovered: bool,
     force_render_after_recovery: bool,
+    gpu_recovery: GpuRecovery,
     fullscreen: bool,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
@@ -487,7 +489,10 @@ impl X11WindowState {
             return Err(PopupNotSupportedError.into());
         }
         let focus = params.focus
-            && matches!(params.kind, WindowKind::Normal | WindowKind::Floating | WindowKind::Dialog);
+            && matches!(
+                params.kind,
+                WindowKind::Normal | WindowKind::Floating | WindowKind::Dialog
+            );
 
         let x_screen_index = params
             .display_id
@@ -853,6 +858,7 @@ impl X11WindowState {
                 visibility: WindowVisibility::Hidden,
                 hovered: false,
                 force_render_after_recovery: false,
+                gpu_recovery: GpuRecovery::default(),
                 fullscreen: false,
                 maximized_vertical: false,
                 maximized_horizontal: false,
@@ -1800,12 +1806,7 @@ impl PlatformWindow for X11Window {
                 window_id: self.0.x_window,
                 visual_id: inner.visual_id,
             };
-            match renderer.recover(&raw_window) {
-                Ok(()) => {}
-                Err(err) => {
-                    log::warn!("GPU recovery failed, will retry on next frame: {err}");
-                }
-            }
+            inner.gpu_recovery.attempt(|| renderer.recover(&raw_window));
 
             inner.force_render_after_recovery = true;
             return;
