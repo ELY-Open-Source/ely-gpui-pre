@@ -8968,8 +8968,8 @@ mod tests {
         MouseUpEvent, ParentElement, Pixels, PlatformAtlas as _, PlatformInput, Point, Render,
         RenderGlyphParams, RenderImage, RenderSvgParams, RequestFrameOptions, ScaledPixels,
         SharedString, StatefulInteractiveElement as _, Styled, TestAppContext, ThermalState,
-        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, Window,
-        WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
+        TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle, VisualTestContext,
+        Window, WindowAppearance, WindowBounds, WindowOptions, canvas, div, hsla, point,
         prelude::FluentBuilder as _, px, size,
     };
 
@@ -9090,6 +9090,31 @@ mod tests {
         cx.simulate_event(FileDropEvent::Pending { position });
         cx.simulate_event(FileDropEvent::Submit { position });
         assert_eq!(*heard.borrow(), ["move", "move", "up"]);
+    }
+
+    #[gpui::test]
+    fn test_a_file_drag_that_exits_gives_way_to_the_next(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| EmptyView);
+        let position = point(px(10.), px(10.));
+        let entered = |name: &str| FileDropEvent::Entered {
+            position,
+            paths: ExternalPaths([PathBuf::from(name)].into_iter().collect()),
+        };
+        let held = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let drag = cx.active_drag.as_ref()?;
+                let paths = drag.value.downcast_ref::<ExternalPaths>()?;
+                Some(paths.paths()[0].clone())
+            })
+        };
+        cx.simulate_event(entered("a.png"));
+        // A platform owes an Exited before the next drag's Entered.
+        cx.simulate_event(entered("b.png"));
+        assert_eq!(held(cx), Some(PathBuf::from("a.png")));
+        cx.simulate_event(FileDropEvent::Exited);
+        assert_eq!(held(cx), None);
+        cx.simulate_event(entered("b.png"));
+        assert_eq!(held(cx), Some(PathBuf::from("b.png")));
     }
 
     #[gpui::test]
