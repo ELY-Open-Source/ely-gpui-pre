@@ -1043,6 +1043,11 @@ impl X11Client {
                 let Some(reply) = reply else {
                     return Some(());
                 };
+                // The drag left or dropped before its data came: nothing would end it.
+                if state.xdnd_state.other_window == x11rb::NONE {
+                    log::debug!("x11: a file drag's data came after it ended");
+                    return Some(());
+                }
                 if let Ok(file_list) = str::from_utf8(&reply.value) {
                     let paths: SmallVec<[_; 2]> = file_list
                         .lines()
