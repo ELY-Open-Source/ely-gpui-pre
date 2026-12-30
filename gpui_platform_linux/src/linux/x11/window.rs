@@ -1812,7 +1812,9 @@ impl PlatformWindow for X11Window {
             return;
         }
 
-        renderer.draw(scene);
+        if renderer.draw(scene) && !renderer.device_lost() {
+            inner.gpu_recovery.presented();
+        }
 
         if renderer.needs_redraw() {
             inner.force_render_after_recovery = true;
