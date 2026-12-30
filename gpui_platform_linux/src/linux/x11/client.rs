@@ -156,12 +156,55 @@ impl From<xim::ClientError> for EventHandlerError {
     }
 }
 
+/// The data asked for in one file drag.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct XdndRequest {
+    requestor: xproto::Window,
+    target: u32,
+    property: u32,
+    time: xproto::Timestamp,
+}
+
 #[derive(Debug, Default)]
 pub struct Xdnd {
     other_window: xproto::Window,
     drag_type: u32,
-    retrieved: bool,
+    /// The request still unanswered, or answered with the data.
+    asked: Option<XdndRequest>,
     position: Point<Pixels>,
+    /// Drags in a row write their data to two properties in turn.
+    turn: bool,
+}
+
+impl Xdnd {
+    /// Forgets a drag that ended, and the data asked for in it.
+    fn end(&mut self) {
+        *self = Self {
+            turn: !self.turn,
+            ..Self::default()
+        };
+    }
+
+    /// Whether `event` brings what this drag asked for, not an older one's data.
+    fn answered_by(&self, event: &xproto::SelectionNotifyEvent) -> bool {
+        self.asked
+            == Some(XdndRequest {
+                requestor: event.requestor,
+                target: event.target,
+                property: event.property,
+                time: event.time,
+            })
+    }
+
+    /// Whether `event` says the source has no data for this drag.
+    fn refused_by(&self, event: &xproto::SelectionNotifyEvent) -> bool {
+        event.property == x11rb::NONE
+            && self.asked.is_some_and(|asked| {
+                asked.requestor == event.requestor
+                    && asked.target == event.target
+                    && asked.time == event.time
+            })
+    }
 }
 
 #[derive(Debug)]
@@ -955,6 +998,7 @@ impl X11Client {
                 }
 
                 if event.type_ == state.atoms.XdndEnter {
+                    state.xdnd_state.end();
                     state.xdnd_state.other_window = atom;
                     if (arg1 & 0x1) == 0x1 {
                         state.xdnd_state.drag_type = xdnd_get_supported_atom(
@@ -976,7 +1020,7 @@ impl X11Client {
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Pending { position }));
                     window.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
-                    self.0.borrow_mut().xdnd_state = Xdnd::default();
+                    self.0.borrow_mut().xdnd_state.end();
                 } else if event.type_ == state.atoms.XdndPosition {
                     if let Ok(pos) = get_reply(
                         || "Failed to query pointer position",
@@ -987,15 +1031,25 @@ impl X11Client {
                             px(pos.win_y as f32 / state.scale_factor),
                         );
                     }
-                    if !state.xdnd_state.retrieved {
+                    if state.xdnd_state.asked.is_none() {
+                        let asked = XdndRequest {
+                            requestor: event.window,
+                            target: state.xdnd_state.drag_type,
+                            property: match state.xdnd_state.turn {
+                                true => state.atoms.XDND_DATA,
+                                false => state.atoms.XDND_DATA_NEXT,
+                            },
+                            time: arg3,
+                        };
+                        state.xdnd_state.asked = Some(asked);
                         check_reply(
                             || "Failed to convert selection for drag and drop",
                             state.xcb_connection.convert_selection(
-                                event.window,
+                                asked.requestor,
                                 state.atoms.XdndSelection,
-                                state.xdnd_state.drag_type,
-                                state.atoms.XDND_DATA,
-                                arg3,
+                                asked.target,
+                                asked.property,
+                                asked.time,
                             ),
                         )
                         .log_err();
@@ -1022,18 +1076,28 @@ impl X11Client {
                     drop(state);
                     window
                         .handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
-                    self.0.borrow_mut().xdnd_state = Xdnd::default();
+                    self.0.borrow_mut().xdnd_state.end();
                 }
             }
             Event::SelectionNotify(event) => {
                 let window = self.get_window(event.requestor)?;
-                let state = self.0.borrow_mut();
+                let mut state = self.0.borrow_mut();
+                // Data of a drag that ended would begin one nothing ends, or pass for the next one's.
+                if event.selection != state.atoms.XdndSelection
+                    || !state.xdnd_state.answered_by(&event)
+                {
+                    log::debug!("x11: a file drag's data not asked for now passes by");
+                    if state.xdnd_state.refused_by(&event) {
+                        state.xdnd_state.asked = None;
+                    }
+                    return Some(());
+                }
                 let reply = get_reply(
                     || "Failed to get XDND_DATA",
                     state.xcb_connection.get_property(
-                        false,
+                        true,
                         event.requestor,
-                        state.atoms.XDND_DATA,
+                        event.property,
                         AtomEnum::ANY,
                         0,
                         1024,
@@ -1043,11 +1107,6 @@ impl X11Client {
                 let Some(reply) = reply else {
                     return Some(());
                 };
-                // The drag left or dropped before its data came: nothing would end it.
-                if state.xdnd_state.other_window == x11rb::NONE {
-                    log::debug!("x11: a file drag's data came after it ended");
-                    return Some(());
-                }
                 if let Ok(file_list) = str::from_utf8(&reply.value) {
                     let paths: SmallVec<[_; 2]> = file_list
                         .lines()
@@ -1066,7 +1125,6 @@ impl X11Client {
                     });
                     drop(state);
                     window.handle_input(input);
-                    self.0.borrow_mut().xdnd_state.retrieved = true;
                 }
             }
             Event::ConfigureNotify(event) => {
@@ -3252,5 +3310,52 @@ mod tests {
 
         // Assert pressing space while on the Czech layout still types a space.
         assert_eq!(key_event_state.key_get_utf8(space), " ");
+    }
+
+    #[test]
+    fn a_file_drag_takes_only_the_data_it_asked_for() {
+        const TARGET: u32 = 7;
+        let ask = |drag: &mut Xdnd, time| {
+            let property = 100 + u32::from(drag.turn);
+            drag.asked = Some(XdndRequest {
+                requestor: 1,
+                target: TARGET,
+                property,
+                time,
+            });
+            xproto::SelectionNotifyEvent {
+                response_type: xproto::SELECTION_NOTIFY_EVENT,
+                sequence: 0,
+                time,
+                requestor: 1,
+                selection: 9,
+                target: TARGET,
+                property,
+            }
+        };
+        let mut drag = Xdnd::default();
+        let first = ask(&mut drag, 10);
+        assert!(drag.answered_by(&first));
+        drag.end();
+        assert!(!drag.answered_by(&first), "it came after the drop");
+        // The next drag, asked for in the same moment.
+        let second = ask(&mut drag, 10);
+        assert!(!drag.answered_by(&first), "the drag before's data");
+        assert!(drag.answered_by(&second));
+        let refused = xproto::SelectionNotifyEvent {
+            property: x11rb::NONE,
+            ..second
+        };
+        assert!(!drag.answered_by(&refused) && drag.refused_by(&refused));
+        let late = xproto::SelectionNotifyEvent {
+            property: x11rb::NONE,
+            time: 9,
+            ..second
+        };
+        assert!(!drag.refused_by(&late), "an older drag's refusal");
+        drag.end();
+        let third = ask(&mut drag, 30);
+        assert!(!drag.answered_by(&first), "the same property, another time");
+        assert!(drag.answered_by(&third));
     }
 }
