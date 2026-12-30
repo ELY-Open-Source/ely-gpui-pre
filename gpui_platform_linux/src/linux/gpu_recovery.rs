@@ -15,14 +15,21 @@ const PAUSE: Duration = Duration::from_secs(30);
 /// What the app's panic hook gets before the process ends regardless.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
+/// The attempts of every window, which share one device and take turns.
+#[derive(Clone, Copy, Default)]
+struct Series {
+    number: u32,
+    last: Option<Instant>,
+}
+
 thread_local! {
-    /// When any window's last attempt ended: they share one device, and take turns.
-    static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SERIES: Cell<Series> = Cell::default();
 }
 
 /// One window's attempts to replace a lost GPU device.
 #[derive(Default)]
 pub(crate) struct GpuRecovery {
+    series: u32,
     attempts: u32,
     since: Option<Instant>,
 }
@@ -30,7 +37,8 @@ pub(crate) struct GpuRecovery {
 impl GpuRecovery {
     /// Runs one attempt. Ends the process when it hangs or attempts go on without a frame.
     pub(crate) fn attempt(&mut self, recover: impl FnOnce() -> anyhow::Result<()>) {
-        if self.is_spent(Instant::now(), LAST.get()) {
+        let mut series = SERIES.get();
+        if self.is_spent(Instant::now(), &mut series) {
             end(
                 Builder::new(),
                 format!("the GPU was lost and {MAX_ATTEMPTS} recoveries brought no frame"),
@@ -41,13 +49,23 @@ impl GpuRecovery {
                 log::warn!("GPU recovery failed, will retry on next frame: {error}");
             }
         });
-        LAST.set(Some(Instant::now()));
+        series.last = Some(Instant::now());
+        SERIES.set(series);
     }
 
     /// Counts an attempt at `now`, and tells whether the ones before it were enough.
-    fn is_spent(&mut self, now: Instant, last: Option<Instant>) -> bool {
-        if last.is_none_or(|last| now.duration_since(last) >= PAUSE) {
-            *self = Self::default();
+    fn is_spent(&mut self, now: Instant, series: &mut Series) -> bool {
+        if series
+            .last
+            .is_none_or(|last| now.duration_since(last) >= PAUSE)
+        {
+            series.number += 1;
+        }
+        if self.series != series.number {
+            *self = Self {
+                series: series.number,
+                ..Self::default()
+            };
         }
         let since = *self.since.get_or_insert(now);
         self.attempts += 1;
@@ -135,8 +153,12 @@ mod tests {
     }
 
     fn spent() -> GpuRecovery {
-        LAST.set(Some(Instant::now()));
+        SERIES.set(Series {
+            number: 1,
+            last: Some(Instant::now()),
+        });
         GpuRecovery {
+            series: 1,
             attempts: MAX_ATTEMPTS,
             since: Instant::now().checked_sub(MIN_SPAN),
         }
@@ -158,27 +180,44 @@ mod tests {
         ends_the_process(|| spent().attempt(|| Ok(())));
     }
 
+    /// Turns `windows` take, each `long`, until one is spent.
+    fn turns(
+        windows: &mut [GpuRecovery],
+        now: &mut Instant,
+        series: &mut Series,
+        long: f32,
+    ) -> usize {
+        let count = windows.len();
+        (0..1000)
+            .take_while(|turn| {
+                let spent = windows[turn % count].is_spent(*now, series);
+                *now += Duration::from_secs_f32(long);
+                series.last = Some(*now);
+                !spent
+            })
+            .count()
+    }
+
     #[test]
     fn windows_taking_slow_turns_are_no_pause() {
         let mut windows: [GpuRecovery; 3] = Default::default();
-        let (mut now, mut last) = (Instant::now(), None);
-        let turns = (0..)
-            .take_while(|turn| {
-                let spent = windows[turn % 3].is_spent(now, last);
-                now += Duration::from_secs(16);
-                last = Some(now);
-                !spent
-            })
-            .take(1000)
-            .count();
+        let turns = turns(
+            &mut windows,
+            &mut Instant::now(),
+            &mut Series::default(),
+            16.,
+        );
         assert_eq!(turns, 3 * MAX_ATTEMPTS as usize);
     }
 
     #[test]
-    fn a_pause_of_every_window_begins_a_new_series() {
-        let (mut recovery, now) = (spent(), Instant::now());
-        assert!(!recovery.is_spent(now + PAUSE, Some(now)));
-        assert_eq!(recovery.attempts, 1);
+    fn a_pause_of_every_window_gives_each_a_new_series() {
+        let mut windows: [GpuRecovery; 2] = Default::default();
+        let (mut now, mut series) = (Instant::now(), Series::default());
+        let all = 2 * MAX_ATTEMPTS as usize;
+        assert_eq!(turns(&mut windows, &mut now, &mut series, 0.35), all);
+        now += PAUSE;
+        assert_eq!(turns(&mut windows, &mut now, &mut series, 0.35), all);
     }
 
     /// Exits as the app's hook would know the end.
