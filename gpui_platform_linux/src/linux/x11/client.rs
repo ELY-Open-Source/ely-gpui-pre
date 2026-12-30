@@ -172,7 +172,7 @@ pub struct Xdnd {
     /// The request still unanswered, or answered with the data.
     asked: Option<XdndRequest>,
     position: Point<Pixels>,
-    /// Drags in a row write their data to two properties in turn.
+    /// Requests in a row have their data written to two properties in turn.
     turn: bool,
 }
 
@@ -180,9 +180,25 @@ impl Xdnd {
     /// Forgets a drag that ended, and the data asked for in it.
     fn end(&mut self) {
         *self = Self {
-            turn: !self.turn,
+            turn: self.turn,
             ..Self::default()
         };
+    }
+
+    /// Asks for this drag's data in the one of `properties` the last request did not use.
+    fn ask(
+        &mut self,
+        requestor: xproto::Window,
+        properties: [u32; 2],
+        time: xproto::Timestamp,
+    ) -> XdndRequest {
+        self.turn = !self.turn;
+        *self.asked.insert(XdndRequest {
+            requestor,
+            target: self.drag_type,
+            property: properties[usize::from(self.turn)],
+            time,
+        })
     }
 
     /// Whether `event` brings what this drag asked for, not an older one's data.
@@ -1032,16 +1048,8 @@ impl X11Client {
                         );
                     }
                     if state.xdnd_state.asked.is_none() {
-                        let asked = XdndRequest {
-                            requestor: event.window,
-                            target: state.xdnd_state.drag_type,
-                            property: match state.xdnd_state.turn {
-                                true => state.atoms.XDND_DATA,
-                                false => state.atoms.XDND_DATA_NEXT,
-                            },
-                            time: arg3,
-                        };
-                        state.xdnd_state.asked = Some(asked);
+                        let properties = [state.atoms.XDND_DATA, state.atoms.XDND_DATA_NEXT];
+                        let asked = state.xdnd_state.ask(event.window, properties, arg3);
                         check_reply(
                             || "Failed to convert selection for drag and drop",
                             state.xcb_connection.convert_selection(
@@ -3314,23 +3322,19 @@ mod tests {
 
     #[test]
     fn a_file_drag_takes_only_the_data_it_asked_for() {
-        const TARGET: u32 = 7;
         let ask = |drag: &mut Xdnd, time| {
-            let property = 100 + u32::from(drag.turn);
-            drag.asked = Some(XdndRequest {
-                requestor: 1,
-                target: TARGET,
-                property,
-                time,
-            });
+            // A drag enters before it asks, and drops after.
+            drag.end();
+            drag.drag_type = 7;
+            let asked = drag.ask(1, [100, 101], time);
             xproto::SelectionNotifyEvent {
                 response_type: xproto::SELECTION_NOTIFY_EVENT,
                 sequence: 0,
                 time,
-                requestor: 1,
+                requestor: asked.requestor,
                 selection: 9,
-                target: TARGET,
-                property,
+                target: asked.target,
+                property: asked.property,
             }
         };
         let mut drag = Xdnd::default();
