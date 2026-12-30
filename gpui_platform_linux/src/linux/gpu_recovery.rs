@@ -1,5 +1,6 @@
 use std::{
     sync::mpsc,
+    thread::Builder,
     time::{Duration, Instant},
 };
 
@@ -8,7 +9,7 @@ const HANG_LIMIT: Duration = Duration::from_secs(30);
 /// Recoveries without a presented frame since end the app past both of these.
 const MAX_ATTEMPTS: u32 = 60;
 const MIN_SPAN: Duration = Duration::from_secs(20);
-/// What the app's panic hook and the unwinding get before the process ends regardless.
+/// What the app's panic hook gets before the process ends regardless.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
 /// One window's attempts to replace a lost GPU device.
@@ -19,17 +20,15 @@ pub(crate) struct GpuRecovery {
 }
 
 impl GpuRecovery {
-    /// Runs one attempt. Panics when attempts go on without a frame, and ends the process when one
-    /// hangs, after a panic on another thread so the app's panic hook hears of it.
+    /// Runs one attempt. Ends the process when it hangs or attempts go on without a frame.
     pub(crate) fn attempt(&mut self, recover: impl FnOnce() -> anyhow::Result<()>) {
         let since = *self.since.get_or_insert_with(Instant::now);
         self.attempts += 1;
         if self.attempts > MAX_ATTEMPTS && since.elapsed() >= MIN_SPAN {
-            std::thread::spawn(|| {
-                std::thread::sleep(LAST_WORDS);
-                std::process::abort();
-            });
-            panic!("the GPU was lost and {MAX_ATTEMPTS} recoveries brought no frame");
+            end(
+                Builder::new(),
+                format!("the GPU was lost and {MAX_ATTEMPTS} recoveries brought no frame"),
+            );
         }
         within(HANG_LIMIT, || {
             if let Err(error) = recover() {
@@ -47,20 +46,30 @@ impl GpuRecovery {
 /// Runs `work` on this thread, ending the process if it takes longer than `limit`.
 fn within<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
     let (_done, watched) = mpsc::channel::<()>();
-    std::thread::spawn(move || {
+    let watch = move || {
         if watched.recv_timeout(limit) == Err(mpsc::RecvTimeoutError::Timeout) {
-            // The hook may block, so it gets a thread and a deadline.
-            let told = std::thread::spawn(move || {
-                panic!("the GPU was lost and its recovery hung for {limit:?}")
-            });
-            let started = Instant::now();
-            while !told.is_finished() && started.elapsed() < LAST_WORDS {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            std::process::abort();
+            end(
+                Builder::new(),
+                format!("the GPU was lost and its recovery hung for {limit:?}"),
+            );
         }
-    });
+    };
+    if Builder::new().spawn(watch).is_err() {
+        // Unwatched, a hang would never end.
+        std::process::abort();
+    }
     work()
+}
+
+/// Aborts, once the app's panic hook has heard `reason` on a thread of `reporter`'s or had its time.
+fn end(reporter: Builder, reason: String) -> ! {
+    if let Ok(told) = reporter.spawn(move || panic!("{reason}")) {
+        let started = Instant::now();
+        while !told.is_finished() && started.elapsed() < LAST_WORDS {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    std::process::abort()
 }
 
 #[cfg(test)]
@@ -122,6 +131,11 @@ mod tests {
     #[test]
     fn giving_up_ends_the_process_though_the_hook_blocks() {
         ends_the_process(|| spent().attempt(|| Ok(())));
+    }
+
+    #[test]
+    fn the_process_ends_though_no_thread_can_report() {
+        ends_the_process(|| end(Builder::new().stack_size(1 << 60), "unheard".into()));
     }
 
     #[test]
