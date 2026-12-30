@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     sync::mpsc,
     thread::Builder,
     time::{Duration, Instant},
@@ -9,28 +10,27 @@ const HANG_LIMIT: Duration = Duration::from_secs(30);
 /// Recoveries without a presented frame since end the app past both of these.
 const MAX_ATTEMPTS: u32 = 60;
 const MIN_SPAN: Duration = Duration::from_secs(20);
-/// A pause this long, as while hidden, begins a new series.
+/// No window trying for this long, as while all are hidden, begins a new series.
 const PAUSE: Duration = Duration::from_secs(30);
 /// What the app's panic hook gets before the process ends regardless.
 const LAST_WORDS: Duration = Duration::from_secs(5);
+
+thread_local! {
+    /// When any window's last attempt ended: they share one device, and take turns.
+    static LAST: Cell<Option<Instant>> = const { Cell::new(None) };
+}
 
 /// One window's attempts to replace a lost GPU device.
 #[derive(Default)]
 pub(crate) struct GpuRecovery {
     attempts: u32,
     since: Option<Instant>,
-    last: Option<Instant>,
 }
 
 impl GpuRecovery {
     /// Runs one attempt. Ends the process when it hangs or attempts go on without a frame.
     pub(crate) fn attempt(&mut self, recover: impl FnOnce() -> anyhow::Result<()>) {
-        if self.last.is_some_and(|last| last.elapsed() >= PAUSE) {
-            *self = Self::default();
-        }
-        let since = *self.since.get_or_insert_with(Instant::now);
-        self.attempts += 1;
-        if self.attempts > MAX_ATTEMPTS && since.elapsed() >= MIN_SPAN {
+        if self.is_spent(Instant::now(), LAST.get()) {
             end(
                 Builder::new(),
                 format!("the GPU was lost and {MAX_ATTEMPTS} recoveries brought no frame"),
@@ -41,7 +41,17 @@ impl GpuRecovery {
                 log::warn!("GPU recovery failed, will retry on next frame: {error}");
             }
         });
-        self.last = Some(Instant::now());
+        LAST.set(Some(Instant::now()));
+    }
+
+    /// Counts an attempt at `now`, and tells whether the ones before it were enough.
+    fn is_spent(&mut self, now: Instant, last: Option<Instant>) -> bool {
+        if last.is_none_or(|last| now.duration_since(last) >= PAUSE) {
+            *self = Self::default();
+        }
+        let since = *self.since.get_or_insert(now);
+        self.attempts += 1;
+        self.attempts > MAX_ATTEMPTS && now.duration_since(since) >= MIN_SPAN
     }
 
     /// Forgets the attempts: a frame was presented on a device that still works.
@@ -68,8 +78,8 @@ fn within<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// ElyOffice's `graphics_lost.rs` knows this end by the file name and the reason's first words.
 /// Aborts, once the app's panic hook has heard `reason` on a thread of `reporter`'s or had its time.
+/// ElyOffice's `graphics_lost.rs` knows this end by the file name and the reason's first words.
 fn end(reporter: Builder, reason: String) -> ! {
     if let Ok(told) = reporter.spawn(move || panic!("{reason}")) {
         let started = Instant::now();
@@ -125,10 +135,10 @@ mod tests {
     }
 
     fn spent() -> GpuRecovery {
+        LAST.set(Some(Instant::now()));
         GpuRecovery {
             attempts: MAX_ATTEMPTS,
             since: Instant::now().checked_sub(MIN_SPAN),
-            last: Some(Instant::now()),
         }
     }
 
@@ -149,10 +159,25 @@ mod tests {
     }
 
     #[test]
-    fn a_long_pause_begins_a_new_series() {
-        let mut recovery = spent();
-        recovery.last = Instant::now().checked_sub(PAUSE);
-        recovery.attempt(|| Ok(()));
+    fn windows_taking_slow_turns_are_no_pause() {
+        let mut windows: [GpuRecovery; 3] = Default::default();
+        let (mut now, mut last) = (Instant::now(), None);
+        let turns = (0..)
+            .take_while(|turn| {
+                let spent = windows[turn % 3].is_spent(now, last);
+                now += Duration::from_secs(16);
+                last = Some(now);
+                !spent
+            })
+            .take(1000)
+            .count();
+        assert_eq!(turns, 3 * MAX_ATTEMPTS as usize);
+    }
+
+    #[test]
+    fn a_pause_of_every_window_begins_a_new_series() {
+        let (mut recovery, now) = (spent(), Instant::now());
+        assert!(!recovery.is_spent(now + PAUSE, Some(now)));
         assert_eq!(recovery.attempts, 1);
     }
 
