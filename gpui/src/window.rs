@@ -6631,9 +6631,19 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        let file_drag_window = cx.file_drag_window();
+        let drags_elsewhere = file_drag_window.is_some_and(|over| over != self.handle.window_id());
+        // A platform sends no press or release amid a file drag: that drag ended unheard.
+        if file_drag_window.is_some()
+            && let PlatformInput::MouseDown(_) | PlatformInput::MouseUp(_) = &event
+        {
+            log::debug!("window: a press or release ends a file drag");
+            cx.active_drag = None;
+            self.refresh();
+        }
         // A file drag no `Entered` began, as on X11 while its data is still read, is no press
         // of the left button: its moves and its drop would end one an element holds.
-        if cx.active_drag.is_none()
+        if (cx.active_drag.is_none() || drags_elsewhere)
             && let PlatformInput::FileDrop(
                 FileDropEvent::Pending { .. } | FileDropEvent::Submit { .. },
             ) = &event
@@ -6712,10 +6722,14 @@ impl Window {
                 FileDropEvent::Entered { position, paths } => {
                     self.mouse_position = position;
                     let source_window = self.handle.window_id();
-                    if !cx.restore_platform_drag(source_window) && cx.active_drag.is_none() {
+                    if !cx.restore_platform_drag(source_window)
+                        && (cx.active_drag.is_none() || drags_elsewhere)
+                    {
+                        let view = cx.new(|_| paths.clone());
+                        cx.file_drag = Some((source_window, view.entity_id()));
                         cx.active_drag = Some(AnyDrag {
-                            value: Arc::new(paths.clone()),
-                            view: cx.new(|_| paths).into(),
+                            value: Arc::new(paths),
+                            view: view.into(),
                             cursor_offset: position,
                             cursor_style: None,
                             external_payload_source: None,
@@ -6746,7 +6760,9 @@ impl Window {
                     })
                 }
                 FileDropEvent::Exited => {
-                    if !cx.hand_restored_drag_to_platform(self.handle.window_id()) {
+                    if !cx.hand_restored_drag_to_platform(self.handle.window_id())
+                        && !drags_elsewhere
+                    {
                         cx.active_drag.take();
                     }
                     self.refresh();
@@ -9115,6 +9131,121 @@ mod tests {
         assert_eq!(held(cx), None);
         cx.simulate_event(entered("b.png"));
         assert_eq!(held(cx), Some(PathBuf::from("b.png")));
+    }
+
+    struct TakesFiles(Rc<RefCell<Vec<PathBuf>>>);
+
+    impl Render for TakesFiles {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let taken = self.0.clone();
+            div()
+                .size_full()
+                .on_drop(move |paths: &ExternalPaths, _, _| {
+                    taken.borrow_mut().extend_from_slice(paths.paths())
+                })
+        }
+    }
+
+    fn file_drag_enters(name: &str) -> FileDropEvent {
+        FileDropEvent::Entered {
+            position: point(px(10.), px(10.)),
+            paths: ExternalPaths([PathBuf::from(name)].into_iter().collect()),
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_file_drag_ends_with_the_window_it_is_over(cx: &mut TestAppContext) {
+        let position = point(px(10.), px(10.));
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        let [over, unrelated] =
+            [(); 2].map(|_| -> AnyWindowHandle { cx.add_window(|_, _| EmptyView).into() });
+        let closing = cx.test_window(over);
+        let (_, cx) = cx.add_window_view({
+            let taken = taken.clone();
+            move |_, _| TakesFiles(taken)
+        });
+        let enter = |cx: &mut VisualTestContext| {
+            cx.update_window(over, |_, window, cx| {
+                window.dispatch_event(file_drag_enters("a.png").to_platform_input(), cx);
+            })
+            .expect("window exists")
+        };
+        let held = |cx: &mut VisualTestContext| cx.update(|_, cx| cx.has_active_drag());
+        cx.run_until_parked();
+        enter(cx);
+        cx.update_window(unrelated, |_, window, _| window.remove_window())
+            .expect("window exists");
+        assert!(held(cx), "another window closed");
+
+        // Its close has yet to reach the app when the next click comes.
+        closing.simulate_close();
+        cx.update(|window, cx| {
+            let click = |down: bool| match down {
+                true => PlatformInput::MouseDown(MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                false => PlatformInput::MouseUp(MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            };
+            assert!(cx.has_active_drag(), "the window is still there");
+            window.dispatch_event(click(false), cx);
+            window.dispatch_event(click(true), cx);
+            window.dispatch_event(click(false), cx);
+        });
+        assert!(taken.borrow().is_empty(), "{:?}", taken.borrow());
+        cx.run_until_parked();
+        assert!(cx.update_window(over, |_, _, _| ()).is_err(), "it closed");
+
+        cx.simulate_event(file_drag_enters("b.png"));
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert_eq!(*taken.borrow(), [PathBuf::from("b.png")]);
+    }
+
+    #[gpui::test]
+    fn test_a_closed_window_takes_its_file_drag_along(cx: &mut TestAppContext) {
+        let over: AnyWindowHandle = cx.add_window(|_, _| EmptyView).into();
+        cx.update_window(over, |_, window, cx| {
+            window.dispatch_event(file_drag_enters("a.png").to_platform_input(), cx);
+            assert!(cx.has_active_drag());
+            window.remove_window();
+        })
+        .expect("window exists");
+        assert!(!cx.update(|cx| cx.has_active_drag()));
+    }
+
+    #[gpui::test]
+    fn test_a_file_drag_belongs_to_the_window_it_entered_last(cx: &mut TestAppContext) {
+        let position = point(px(10.), px(10.));
+        let taken = Rc::new(RefCell::new(Vec::new()));
+        let left: AnyWindowHandle = cx.add_window(|_, _| EmptyView).into();
+        let (_, cx) = cx.add_window_view({
+            let taken = taken.clone();
+            move |_, _| TakesFiles(taken)
+        });
+        cx.run_until_parked();
+        let in_left = |cx: &mut VisualTestContext, event: FileDropEvent| {
+            cx.update_window(left, |_, window, cx| {
+                window.dispatch_event(event.to_platform_input(), cx);
+            })
+            .expect("window exists")
+        };
+        in_left(cx, file_drag_enters("a.png"));
+        cx.simulate_event(file_drag_enters("b.png"));
+        // What the window it left still says is late.
+        in_left(cx, FileDropEvent::Pending { position });
+        in_left(cx, FileDropEvent::Submit { position });
+        in_left(cx, FileDropEvent::Exited);
+        cx.update_window(left, |_, window, _| window.remove_window())
+            .expect("window exists");
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert_eq!(*taken.borrow(), [PathBuf::from("b.png")]);
     }
 
     #[gpui::test]

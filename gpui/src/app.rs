@@ -972,6 +972,8 @@ pub struct App {
     pub(crate) actions: Rc<ActionRegistry>,
     pub(crate) active_drag: Option<AnyDrag>,
     platform_owned_drag: Option<PlatformOwnedDrag>,
+    /// The window a platform's file drag entered, and that drag's view.
+    pub(crate) file_drag: Option<(WindowId, EntityId)>,
     pub(crate) background_executor: BackgroundExecutor,
     pub(crate) foreground_executor: ForegroundExecutor,
     #[cfg(feature = "profiler")]
@@ -1119,6 +1121,7 @@ impl App {
                 actions: Rc::new(ActionRegistry::default()),
                 pending_updates: 0,
                 active_drag: None,
+                file_drag: None,
                 platform_owned_drag: None,
                 background_executor,
                 foreground_executor,
@@ -3279,6 +3282,12 @@ impl App {
         self.active_drag.is_some()
     }
 
+    /// The window the active drag is over, when it is a platform's file drag.
+    pub(crate) fn file_drag_window(&self) -> Option<WindowId> {
+        let ((window, view), drag) = self.file_drag.zip(self.active_drag.as_ref())?;
+        (drag.view.entity_id() == view).then_some(window)
+    }
+
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
@@ -3575,6 +3584,10 @@ impl App {
             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                 if window.removed {
                     cx.end_platform_drag(window_id);
+                    // No exit reaches a closed window.
+                    if cx.file_drag_window() == Some(window_id) {
+                        cx.active_drag = None;
+                    }
                     cx.window_handles.remove(&window_id);
                     cx.windows.remove(window_id);
                     if let Some(tracked) = cx.tracked_entities.remove(&window_id) {

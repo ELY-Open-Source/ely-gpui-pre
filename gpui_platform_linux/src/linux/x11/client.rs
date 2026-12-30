@@ -1007,8 +1007,10 @@ impl X11Client {
                     state.end_xdnd();
                     if let Some(given) = given {
                         drop(state);
-                        let holder = self.get_window(given).unwrap_or_else(|| window.clone());
-                        holder.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
+                        // One that closed took its drag along.
+                        if let Some(holder) = self.get_window(given) {
+                            holder.handle_input(PlatformInput::FileDrop(FileDropEvent::Exited {}));
+                        }
                         state = self.0.borrow_mut();
                     }
                     state.xdnd_state.other_window = atom;
