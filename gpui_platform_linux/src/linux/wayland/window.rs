@@ -2135,10 +2135,9 @@ impl PlatformWindow for WaylandWindow {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
-        if renderer.draw(scene) {
-            if !renderer.device_lost() {
-                state.gpu_recovery.presented();
-            }
+        // A device lost in this frame committed nothing, so no callback would follow.
+        if renderer.draw(scene) && !renderer.device_lost() {
+            state.gpu_recovery.presented();
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
         } else {

@@ -9,6 +9,8 @@ const HANG_LIMIT: Duration = Duration::from_secs(30);
 /// Recoveries without a presented frame since end the app past both of these.
 const MAX_ATTEMPTS: u32 = 60;
 const MIN_SPAN: Duration = Duration::from_secs(20);
+/// A pause this long, as while hidden, begins a new series.
+const PAUSE: Duration = Duration::from_secs(30);
 /// What the app's panic hook gets before the process ends regardless.
 const LAST_WORDS: Duration = Duration::from_secs(5);
 
@@ -17,11 +19,15 @@ const LAST_WORDS: Duration = Duration::from_secs(5);
 pub(crate) struct GpuRecovery {
     attempts: u32,
     since: Option<Instant>,
+    last: Option<Instant>,
 }
 
 impl GpuRecovery {
     /// Runs one attempt. Ends the process when it hangs or attempts go on without a frame.
     pub(crate) fn attempt(&mut self, recover: impl FnOnce() -> anyhow::Result<()>) {
+        if self.last.is_some_and(|last| last.elapsed() >= PAUSE) {
+            *self = Self::default();
+        }
         let since = *self.since.get_or_insert_with(Instant::now);
         self.attempts += 1;
         if self.attempts > MAX_ATTEMPTS && since.elapsed() >= MIN_SPAN {
@@ -35,6 +41,7 @@ impl GpuRecovery {
                 log::warn!("GPU recovery failed, will retry on next frame: {error}");
             }
         });
+        self.last = Some(Instant::now());
     }
 
     /// Forgets the attempts: a frame was presented on a device that still works.
@@ -61,6 +68,7 @@ fn within<T>(limit: Duration, work: impl FnOnce() -> T) -> T {
     work()
 }
 
+/// ElyOffice's `graphics_lost.rs` knows this end by the file name and the reason's first words.
 /// Aborts, once the app's panic hook has heard `reason` on a thread of `reporter`'s or had its time.
 fn end(reporter: Builder, reason: String) -> ! {
     if let Ok(told) = reporter.spawn(move || panic!("{reason}")) {
@@ -80,15 +88,12 @@ mod tests {
 
     const CASE_ENV: &str = "GPUI_TEST_GPU_RECOVERY";
 
-    /// Runs `case` in a child whose panic hook never returns, and expects an abort.
-    fn ends_the_process(case: fn()) {
+    /// Runs `case` in a child with the panic hook `hook`.
+    fn child(case: fn(), hook: fn(&std::panic::PanicHookInfo)) -> std::process::ExitStatus {
         if std::env::var_os(CASE_ENV).is_some() {
-            std::panic::set_hook(Box::new(|_| {
-                loop {
-                    std::thread::park();
-                }
-            }));
-            return case();
+            std::panic::set_hook(Box::new(hook));
+            case();
+            std::process::exit(0);
         }
         let name = std::thread::current().name().unwrap().to_owned();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -97,16 +102,25 @@ mod tests {
             .spawn()
             .unwrap();
         let started = Instant::now();
-        let status = loop {
+        loop {
             if let Some(status) = child.try_wait().unwrap() {
-                break status;
+                return status;
             }
             if started.elapsed() > Duration::from_secs(30) {
                 child.kill().unwrap();
                 panic!("the process went on");
             }
             std::thread::yield_now();
-        };
+        }
+    }
+
+    /// Expects an abort though the hook never returns.
+    fn ends_the_process(case: fn()) {
+        let status = child(case, |_| {
+            loop {
+                std::thread::park();
+            }
+        });
         assert_eq!(status.signal(), Some(libc::SIGABRT));
     }
 
@@ -114,6 +128,7 @@ mod tests {
         GpuRecovery {
             attempts: MAX_ATTEMPTS,
             since: Instant::now().checked_sub(MIN_SPAN),
+            last: Some(Instant::now()),
         }
     }
 
@@ -131,6 +146,36 @@ mod tests {
     #[test]
     fn giving_up_ends_the_process_though_the_hook_blocks() {
         ends_the_process(|| spent().attempt(|| Ok(())));
+    }
+
+    #[test]
+    fn a_long_pause_begins_a_new_series() {
+        let mut recovery = spent();
+        recovery.last = Instant::now().checked_sub(PAUSE);
+        recovery.attempt(|| Ok(()));
+        assert_eq!(recovery.attempts, 1);
+    }
+
+    /// Exits as the app's hook would know the end.
+    fn known(info: &std::panic::PanicHookInfo) {
+        let file = info.location().unwrap().file();
+        let named = std::path::Path::new(file).file_name() == Some("gpu_recovery.rs".as_ref());
+        let worded = info
+            .payload_as_str()
+            .unwrap()
+            .starts_with("the GPU was lost");
+        std::process::exit(if named && worded { 42 } else { 43 });
+    }
+
+    #[test]
+    fn the_app_knows_a_hang_by_file_and_words() {
+        let hang = || within(Duration::from_millis(50), std::thread::park);
+        assert_eq!(child(hang, known).code(), Some(42));
+    }
+
+    #[test]
+    fn the_app_knows_giving_up_by_file_and_words() {
+        assert_eq!(child(|| spent().attempt(|| Ok(())), known).code(), Some(42));
     }
 
     #[test]
