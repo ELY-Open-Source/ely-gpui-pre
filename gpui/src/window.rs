@@ -6631,6 +6631,19 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        // A file drag no `Entered` began, as on X11 while its data is still read, is no press
+        // of the left button: its moves and its drop would end one an element holds.
+        if cx.active_drag.is_none()
+            && let PlatformInput::FileDrop(
+                FileDropEvent::Pending { .. } | FileDropEvent::Submit { .. },
+            ) = &event
+        {
+            log::debug!("window: a file drag without its data passes by");
+            return DispatchEventResult {
+                propagate: true,
+                default_prevented: false,
+            };
+        }
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();
@@ -9047,6 +9060,36 @@ mod tests {
                 assert_eq!(window.focus_generation, 0);
             })
             .expect("window exists");
+    }
+
+    #[gpui::test]
+    fn test_a_file_drag_without_its_data_is_no_left_button(cx: &mut TestAppContext) {
+        struct Counts(Rc<RefCell<Vec<&'static str>>>);
+        impl Render for Counts {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let (moves, ups) = (self.0.clone(), self.0.clone());
+                div()
+                    .size_full()
+                    .on_mouse_move(move |_, _, _| moves.borrow_mut().push("move"))
+                    .on_mouse_up(MouseButton::Left, move |_, _, _| ups.borrow_mut().push("up"))
+            }
+        }
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let (_, cx) = cx.add_window_view({
+            let heard = heard.clone();
+            move |_, _| Counts(heard)
+        });
+        cx.run_until_parked();
+        let position = point(px(10.), px(10.));
+        // X11 tells the place, and even the drop, before the data is read.
+        cx.simulate_event(FileDropEvent::Pending { position });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert!(heard.borrow().is_empty(), "{:?}", heard.borrow());
+        let paths = ExternalPaths([PathBuf::from("a.png")].into_iter().collect());
+        cx.simulate_event(FileDropEvent::Entered { position, paths });
+        cx.simulate_event(FileDropEvent::Pending { position });
+        cx.simulate_event(FileDropEvent::Submit { position });
+        assert_eq!(*heard.borrow(), ["move", "move", "up"]);
     }
 
     #[gpui::test]
