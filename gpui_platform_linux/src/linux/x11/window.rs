@@ -33,7 +33,7 @@ use std::{
     cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc, sync::Arc,
 };
 
-use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
+use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES, gpu_choice::GpuChoice};
 
 x11rb::atom_manager! {
     pub XcbAtoms: AtomsCookie {
@@ -228,11 +228,11 @@ fn find_visuals(xcb: &XCBConnection, screen_index: usize) -> VisualSet {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct RawWindow {
-    connection: *mut c_void,
-    screen_id: usize,
-    window_id: u32,
-    visual_id: u32,
+pub(super) struct RawWindow {
+    pub(super) connection: *mut c_void,
+    pub(super) screen_id: usize,
+    pub(super) window_id: u32,
+    pub(super) visual_id: u32,
 }
 
 // Safety: The raw pointers in RawWindow point to X11 connection
@@ -287,6 +287,9 @@ pub struct X11WindowState {
     hovered: bool,
     force_render_after_recovery: bool,
     gpu_recovery: GpuRecovery,
+    /// The client's: like the renderer's, its objects mustn't outlive the X connection.
+    gpu_context: std::rc::Weak<RefCell<Option<gpui_renderer_wgpu::WgpuContext>>>,
+    gpu_choice: GpuChoice,
     fullscreen: bool,
     client_side_decorations_supported: bool,
     decorations: WindowDecorations,
@@ -470,6 +473,7 @@ impl X11WindowState {
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
         gpu_context: gpui_renderer_wgpu::GpuContext,
+        gpu_choice: GpuChoice,
         compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
@@ -790,7 +794,13 @@ impl X11WindowState {
                     transparent: false,
                     preferred_present_mode: None,
                 };
-                WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
+                gpu_choice.renderer(
+                    gpu_context.clone(),
+                    &raw_window,
+                    config,
+                    compositor_gpu,
+                    visual.depth,
+                )?
             };
 
             renderer.set_subpixel_layout(is_bgr);
@@ -859,6 +869,8 @@ impl X11WindowState {
                 hovered: false,
                 force_render_after_recovery: false,
                 gpu_recovery: GpuRecovery::default(),
+                gpu_context: Rc::downgrade(&gpu_context),
+                gpu_choice,
                 fullscreen: false,
                 maximized_vertical: false,
                 maximized_horizontal: false,
@@ -939,6 +951,7 @@ impl X11Window {
         client: X11ClientStatePtr,
         executor: ForegroundExecutor,
         gpu_context: gpui_renderer_wgpu::GpuContext,
+        gpu_choice: GpuChoice,
         compositor_gpu: Option<CompositorGpuHint>,
         params: WindowParams,
         xcb: &Rc<XCBConnection>,
@@ -958,6 +971,7 @@ impl X11Window {
                 client,
                 executor,
                 gpu_context,
+                gpu_choice,
                 compositor_gpu,
                 params,
                 xcb,
@@ -1806,7 +1820,22 @@ impl PlatformWindow for X11Window {
                 window_id: self.0.x_window,
                 visual_id: inner.visual_id,
             };
-            inner.gpu_recovery.attempt(|| renderer.recover(&raw_window));
+            inner
+                .gpu_recovery
+                .attempt(|| match inner.gpu_context.upgrade() {
+                    Some(gpu_context) => {
+                        inner
+                            .gpu_choice
+                            .recover(renderer, &gpu_context, &raw_window, || {
+                                Ok(WgpuSurfaceConfig {
+                                    size: query_render_extent(&self.0.xcb, self.0.x_window)?,
+                                    transparent: false,
+                                    preferred_present_mode: None,
+                                })
+                            })
+                    }
+                    None => renderer.recover(&raw_window),
+                });
 
             inner.force_render_after_recovery = true;
             return;

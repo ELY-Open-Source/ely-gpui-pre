@@ -42,6 +42,7 @@ use xim::{AttributeName, Client, InputStyle, x11rb::X11rbClient};
 use xkbc::x11::ffi::{XKB_X11_MIN_MAJOR_XKB_VERSION, XKB_X11_MIN_MINOR_XKB_VERSION};
 use xkbcommon::xkb::{self as xkbc, STATE_LAYOUT_EFFECTIVE};
 
+use super::gpu_choice::GpuChoice;
 use super::{
     ButtonOrScroll, ScrollDirection, X11Display, X11WindowStatePtr, XcbAtoms, XimCallbackEvent,
     XimHandler, button_or_scroll_from_event_detail, check_reply,
@@ -245,6 +246,7 @@ pub struct X11ClientState {
     pub(crate) pinch_scale: f32,
 
     pub(crate) gpu_context: GpuContext,
+    pub(crate) gpu_choice: GpuChoice,
     pub(crate) compositor_gpu: Option<CompositorGpuHint>,
 
     pub(crate) scale_factor: f32,
@@ -567,6 +569,7 @@ impl X11Connection {
                 current_count: 0,
                 pinch_scale: 1.0,
                 gpu_context: Rc::new(RefCell::new(None)),
+                gpu_choice: GpuChoice::default(),
                 compositor_gpu,
                 scale_factor,
 
@@ -1808,6 +1811,7 @@ impl X11Client {
             X11ClientStatePtr(Rc::downgrade(&self.0)),
             state.common.borrow().foreground_executor.clone(),
             state.gpu_context.clone(),
+            state.gpu_choice.clone(),
             compositor_gpu,
             params,
             &xcb_connection,
